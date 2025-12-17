@@ -7298,6 +7298,7 @@ static char get_regset_name(enum hlsl_regset regset)
         case HLSL_REGSET_STREAM_OUTPUTS:
             return 'm';
         case HLSL_REGSET_NUMERIC:
+        case HLSL_REGSET_CONSTINT:
             vkd3d_unreachable();
     }
     vkd3d_unreachable();
@@ -7423,6 +7424,8 @@ static void compute_liveness_recurse(struct hlsl_block *block, unsigned int loop
         {
             struct hlsl_ir_loop *loop = hlsl_ir_loop(instr);
 
+            if ((var = loop->limiter))
+                var->last_read = max(var->last_read, last_read);
             compute_liveness_recurse(&loop->body, loop_first ? loop_first : instr->index,
                     loop_last ? loop_last : loop->next_index);
             compute_liveness_recurse(&loop->iter, loop_first ? loop_first : instr->index,
@@ -7945,6 +7948,23 @@ static bool track_components_usage(struct hlsl_ctx *ctx, struct hlsl_ir_node *in
     return false;
 }
 
+static bool track_loop_limiters_usage(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct hlsl_ir_loop *loop;
+    struct hlsl_ir_var *var;
+
+    if (instr->type != HLSL_IR_LOOP)
+        return true;
+    loop = hlsl_ir_loop(instr);
+
+    if ((var = loop->limiter))
+    {
+        var->bind_count[HLSL_REGSET_CONSTINT] = max(var->bind_count[HLSL_REGSET_CONSTINT],
+                loop->limiter_component + 1);
+    }
+    return false;
+}
+
 static void calculate_resource_register_counts(struct hlsl_ctx *ctx)
 {
     struct hlsl_ir_var *var;
@@ -8168,6 +8188,7 @@ static void sort_uniforms_by_bind_count(struct hlsl_ctx *ctx, enum hlsl_regset r
 
 static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *body)
 {
+    struct register_allocator allocator_constint = {.type = VSIR_REGISTER_CONSTBUFFER};
     struct register_allocator allocator_used = {.type = VSIR_REGISTER_CONSTBUFFER};
     struct register_allocator allocator = {.type = VSIR_REGISTER_CONSTBUFFER};
     struct hlsl_ir_var *var;
@@ -8212,8 +8233,6 @@ static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *bo
                 debug_register(var->regs[HLSL_REGSET_NUMERIC], var->data_type));
     }
 
-    vkd3d_free(allocator_used.allocations);
-
     LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
     {
         unsigned int alloc_size = 4 * var->bind_count[HLSL_REGSET_NUMERIC];
@@ -8228,8 +8247,40 @@ static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *bo
                     debug_register(var->regs[HLSL_REGSET_NUMERIC], var->data_type));
         }
     }
+    LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
+    {
+        unsigned int alloc_size = var->bind_count[HLSL_REGSET_CONSTINT];
 
+        if (!var->is_uniform || alloc_size == 0)
+            continue;
+
+        if (!var->regs[HLSL_REGSET_CONSTINT].allocated)
+        {
+            var->regs[HLSL_REGSET_CONSTINT] = allocate_range(ctx, &allocator_constint, alloc_size, 0, false);
+            TRACE("Allocated %s to %s.\n", var->name,
+                    debug_register(var->regs[HLSL_REGSET_CONSTINT], var->data_type));
+        }
+    }
+
+    LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
+    {
+        unsigned int alloc_size = var->bind_count[HLSL_REGSET_CONSTINT];
+
+        if (!var->is_uniform || alloc_size == 0)
+            continue;
+
+        if (!var->regs[HLSL_REGSET_CONSTINT].allocated)
+        {
+            var->regs[HLSL_REGSET_CONSTINT] = allocate_range(ctx, &allocator_constint, alloc_size, 0, false);
+
+            TRACE("Allocated %s to %s.\n", var->name,
+                    debug_register(var->regs[HLSL_REGSET_CONSTINT], var->data_type));
+        }
+    }
+
+    vkd3d_free(allocator_used.allocations);
     vkd3d_free(allocator.allocations);
+    vkd3d_free(allocator_constint.allocations);
 }
 
 /* Simple greedy temporary register allocation pass that just assigns a unique
@@ -12169,6 +12220,11 @@ static void ctab_write_uniforms(struct ctab_ctx *ctab)
             if (r == HLSL_REGSET_NUMERIC)
             {
                 put_u32(buffer, vkd3d_make_u32(CTAB_REGISTER_SET_FLOAT4, var->regs[r].id));
+                put_u32(buffer, var->bind_count[r]);
+            }
+            else if (r == HLSL_REGSET_CONSTINT)
+            {
+                put_u32(buffer, vkd3d_make_u32(CTAB_REGISTER_SET_INT4, var->regs[r].id));
                 put_u32(buffer, var->bind_count[r]);
             }
             else
@@ -17114,6 +17170,9 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct vsir_program *pr
     run_dead_code_elimination_passes(ctx, body);
 
     hlsl_transform_ir(ctx, track_components_usage, body, NULL);
+    if (hlsl_version_has_sm1_loop_support(ctx))
+        hlsl_transform_ir(ctx, track_loop_limiters_usage, body, NULL);
+
     if (hlsl_version_lt(ctx, 4, 0))
         sort_synthetic_combined_samplers_first(ctx);
     else
