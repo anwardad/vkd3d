@@ -11806,23 +11806,32 @@ static void sm1_generate_vsir_instr_loop(struct hlsl_ctx *ctx,
     struct hlsl_ir_node *instr = &loop->node;
     struct vsir_instruction *ins;
     struct vsir_src_operand *src;
-
-    if (loop->limiter)
-    {
-        hlsl_fixme(ctx, &instr->loc, "Loops with user-defined limiter int uniform.");
-        return;
-    }
+    unsigned int offset;
 
     if (!(ins = generate_vsir_add_program_instruction(ctx, program, &instr->loc, VSIR_OP_REP, 0, 1)))
         return;
     src = &ins->src[0];
-    vsir_src_operand_init(src, VSIR_REGISTER_IMMCONST, VSIR_DATA_I32, 0);
-    src->reg.dimension = VSIR_DIMENSION_VEC4;
-    src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
-    src->reg.u.immconst_u32[0] = 255;
-    src->reg.u.immconst_u32[1] = 0;
-    src->reg.u.immconst_u32[2] = 0;
-    src->reg.u.immconst_u32[3] = 0;
+    if (loop->limiter)
+    {
+        VKD3D_ASSERT(loop->limiter->regs[HLSL_REGSET_CONSTINT].allocated);
+        offset = loop->limiter->regs[HLSL_REGSET_CONSTINT].id + loop->limiter_component;
+        vsir_src_operand_init(src, VSIR_REGISTER_CONSTBUFFER, VSIR_DATA_I32, 3);
+        src->reg.dimension = VSIR_DIMENSION_VEC4;
+        src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
+        src->reg.idx[0].offset = VKD3D_SHADER_D3DBC_INT_CONSTANT_REGISTER; /* id */
+        src->reg.idx[1].offset = src->reg.idx[0].offset;
+        src->reg.idx[2].offset = offset;
+    }
+    else
+    {
+        vsir_src_operand_init(src, VSIR_REGISTER_IMMCONST, VSIR_DATA_I32, 0);
+        src->reg.dimension = VSIR_DIMENSION_VEC4;
+        src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
+        src->reg.u.immconst_u32[0] = 255;
+        src->reg.u.immconst_u32[1] = 0;
+        src->reg.u.immconst_u32[2] = 0;
+        src->reg.u.immconst_u32[3] = 0;
+    }
 
     sm1_generate_vsir_block(ctx, &loop->body, program);
 
@@ -15007,14 +15016,19 @@ static void generate_vsir_descriptors(struct hlsl_ctx *ctx, struct vsir_program 
 
     if (program->shader_version.major < 4)
     {
-        uint32_t flat_constant_count = 0;
+        uint32_t flat_constant_count_float = 0, flat_constant_count_int = 0;
 
         LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
         {
-            unsigned int bind_count = var->bind_count[HLSL_REGSET_NUMERIC];
+            unsigned int bind_count;
 
+            bind_count = var->bind_count[HLSL_REGSET_NUMERIC];
             if (var->is_uniform && bind_count)
-                flat_constant_count = max(flat_constant_count, var->regs[HLSL_REGSET_NUMERIC].id + bind_count);
+                flat_constant_count_float = max(flat_constant_count_float, var->regs[HLSL_REGSET_NUMERIC].id + bind_count);
+
+            bind_count = var->bind_count[HLSL_REGSET_CONSTINT];
+            if (var->is_uniform && bind_count)
+                flat_constant_count_int = max(flat_constant_count_int, var->regs[HLSL_REGSET_CONSTINT].id + bind_count);
 
             generate_vsir_descriptors_for_var(ctx, program, var,
                     HLSL_REGSET_SAMPLERS, VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER);
@@ -15022,13 +15036,22 @@ static void generate_vsir_descriptors(struct hlsl_ctx *ctx, struct vsir_program 
                     HLSL_REGSET_SAMPLERS, VKD3D_SHADER_DESCRIPTOR_TYPE_SRV);
         }
 
-        if (flat_constant_count)
+        if (flat_constant_count_float)
         {
             range.space = 0;
             range.first = range.last = VKD3D_SHADER_D3DBC_FLOAT_CONSTANT_REGISTER;
             if ((d = vsir_program_add_descriptor(program, VKD3D_SHADER_DESCRIPTOR_TYPE_CBV,
                     range.first, &range, VKD3D_SHADER_RESOURCE_BUFFER, VSIR_DATA_U32)))
-                d->buffer_size = flat_constant_count * 16;
+                d->buffer_size = flat_constant_count_float * 16;
+        }
+
+        if (flat_constant_count_int)
+        {
+            range.space = 0;
+            range.first = range.last = VKD3D_SHADER_D3DBC_INT_CONSTANT_REGISTER;
+            if ((d = vsir_program_add_descriptor(program, VKD3D_SHADER_DESCRIPTOR_TYPE_CBV,
+                    range.first, &range, VKD3D_SHADER_RESOURCE_BUFFER, VSIR_DATA_U32)))
+                d->buffer_size = flat_constant_count_int * 16;
         }
     }
     else
