@@ -75,9 +75,11 @@ enum
     OPTION_MATRIX_STORAGE_ORDER,
     OPTION_OUTPUT,
     OPTION_PRINT_SOURCE_TYPES,
+    OPTION_PRINT_SPIRV_EXTENSIONS,
     OPTION_PRINT_TARGET_TYPES,
     OPTION_PROFILE,
     OPTION_SEMANTIC_COMPAT_MAP,
+    OPTION_SPIRV_EXTENSION,
     OPTION_STRIP_DEBUG,
     OPTION_VERSION,
     OPTION_TEXT_FORMATTING,
@@ -231,11 +233,18 @@ static void print_usage(const char *program_name)
         "                        output file is specified, output will be written to\n"
         "                        standard output.\n"
         "  --print-source-types  Display the supported source types and exit.\n"
+        "  --print-spirv-extensions\n"
+        "                        Display the known SPIR-V extensions and exit.\n"
         "  --print-target-types  Display the supported target types for the specified\n"
         "                        source type and exit.\n"
         "  -p, --profile=<name>  Specify the target shader profile for HLSL shaders.\n"
         "  --semantic-compat-map Map shader model 1-3 semantic names to shader model 4+\n"
         "                        system values when compiling HLSL sources.\n"
+        "  --spirv-extension=<extension>\n"
+        "                        Enable the specified extension when generating SPIR-V\n"
+        "                        code. Can be specified more than once to enable many\n"
+        "                        extensions. Use --print-spirv-extensions to list known\n"
+        "                        SPIR-V extensions.\n"
         "  --strip-debug         Strip debug information from the output.\n"
         "  -V, --version         Display version information and exit.\n"
         "  -x <type>             Specify the type of the source. Use --print-source-types\n"
@@ -262,12 +271,16 @@ struct options
     bool print_help;
     bool print_version;
     bool print_source_types;
+    bool print_spirv_extensions;
     bool print_target_types;
     uint32_t formatting;
     bool explicit_colour;
 
     struct vkd3d_shader_compile_option *compile_options;
     unsigned int compile_option_count;
+
+    enum vkd3d_shader_spirv_extension *spirv_extensions;
+    unsigned int spirv_extension_count;
 };
 
 static void add_compile_option(struct options *options,
@@ -298,6 +311,59 @@ static void add_compile_option(struct options *options,
     o = &options->compile_options[options->compile_option_count++];
     o->name = name;
     o->value = value;
+}
+
+static const struct
+{
+    const char *name;
+    enum vkd3d_shader_spirv_extension extension;
+}
+spirv_extensions[] =
+{
+    {"SPV_EXT_demote_to_helper_invocation",   VKD3D_SHADER_SPIRV_EXTENSION_EXT_DEMOTE_TO_HELPER_INVOCATION},
+    {"SPV_EXT_descriptor_indexing",           VKD3D_SHADER_SPIRV_EXTENSION_EXT_DESCRIPTOR_INDEXING},
+    {"SPV_EXT_shader_stencil_export",         VKD3D_SHADER_SPIRV_EXTENSION_EXT_STENCIL_EXPORT},
+    {"SPV_EXT_shader_viewport_index_layer",   VKD3D_SHADER_SPIRV_EXTENSION_EXT_VIEWPORT_INDEX_LAYER},
+    {"SPV_EXT_fragment_shader_interlock",     VKD3D_SHADER_SPIRV_EXTENSION_EXT_FRAGMENT_SHADER_INTERLOCK},
+    {"SPV_KHR_float_controls",                VKD3D_SHADER_SPIRV_EXTENSION_KHR_FLOAT_CONTROLS},
+};
+
+static void add_spirv_extension(struct options *options, const char *name)
+{
+    enum vkd3d_shader_spirv_extension extension;
+    unsigned int i;
+    size_t size;
+
+    for (i = 0; i < ARRAY_SIZE(spirv_extensions); ++i)
+    {
+        if (strcmp(name, spirv_extensions[i].name))
+            continue;
+
+        extension = spirv_extensions[i].extension;
+
+        break;
+    }
+
+    if (i == ARRAY_SIZE(spirv_extensions))
+    {
+        fprintf(stderr, "Unknown SPIR-V extension '%s'.\n", name);
+        return;
+    }
+
+    for (i = 0; i < options->spirv_extension_count; ++i)
+    {
+        if (options->spirv_extensions[i] == extension)
+            return;
+    }
+
+    size = (options->spirv_extension_count + 1) * sizeof(*options->spirv_extensions);
+    if (!(options->spirv_extensions = realloc(options->spirv_extensions, size)))
+    {
+        fprintf(stderr, "Out of memory.\n");
+        return;
+    }
+
+    options->spirv_extensions[options->spirv_extension_count++] = extension;
 }
 
 static bool parse_buffer_uav(enum vkd3d_shader_compile_option_buffer_uav *buffer_uav, const char *arg)
@@ -503,8 +569,10 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
         {"output",                     required_argument, NULL, OPTION_OUTPUT},
         {"formatting",                 required_argument, NULL, OPTION_TEXT_FORMATTING},
         {"print-source-types",         no_argument,       NULL, OPTION_PRINT_SOURCE_TYPES},
+        {"print-spirv-extensions",     no_argument,       NULL, OPTION_PRINT_SPIRV_EXTENSIONS},
         {"print-target-types",         no_argument,       NULL, OPTION_PRINT_TARGET_TYPES},
         {"profile",                    required_argument, NULL, OPTION_PROFILE},
+        {"spirv-extension",            required_argument, NULL, OPTION_SPIRV_EXTENSION},
         {"strip-debug",                no_argument,       NULL, OPTION_STRIP_DEBUG},
         {"version",                    no_argument,       NULL, OPTION_VERSION},
         {"semantic-compat-map",        no_argument,       NULL, OPTION_SEMANTIC_COMPAT_MAP},
@@ -598,6 +666,10 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
                 options->print_source_types = true;
                 return true;
 
+            case OPTION_PRINT_SPIRV_EXTENSIONS:
+                options->print_spirv_extensions = true;
+                return true;
+
             case OPTION_PRINT_TARGET_TYPES:
                 options->print_target_types = true;
                 break;
@@ -612,6 +684,10 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
 
             case OPTION_ALLOW_HALF_GLOBALS:
                 compat_options |= VKD3D_SHADER_COMPILE_OPTION_BACKCOMPAT_ALLOW_HALF_GLOBALS;
+                break;
+
+            case OPTION_SPIRV_EXTENSION:
+                add_spirv_extension(options, optarg);
                 break;
 
             case OPTION_STRIP_DEBUG:
@@ -663,6 +739,18 @@ static void print_source_types(void)
 
             fprintf(stdout, "  %-12s  %s", type->name, type->description);
         }
+    }
+}
+
+static void print_spirv_extensions(void)
+{
+    unsigned int i;
+
+    fputs("Known SPIR-V extensions:\n", stdout);
+
+    for (i = 0; i < ARRAY_SIZE(spirv_extensions); ++i)
+    {
+        fprintf(stdout, "  %s\n", spirv_extensions[i].name);
     }
 }
 
@@ -775,6 +863,13 @@ int main(int argc, char **argv)
     if (options.print_source_types)
     {
         print_source_types();
+        fail = 0;
+        goto done;
+    }
+
+    if (options.print_spirv_extensions)
+    {
+        print_spirv_extensions();
         fail = 0;
         goto done;
     }
@@ -914,6 +1009,8 @@ int main(int argc, char **argv)
     spirv_target_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO;
     spirv_target_info.entry_point = options.entry_point;
     spirv_target_info.environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0;
+    spirv_target_info.extensions = options.spirv_extensions;
+    spirv_target_info.extension_count = options.spirv_extension_count;
 
     if (options.preprocess_only)
         ret = vkd3d_shader_preprocess(&info, &output_code, &messages);
