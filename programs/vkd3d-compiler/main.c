@@ -71,6 +71,9 @@ enum
     OPTION_ENTRY,
     OPTION_FRAGMENT_COORDINATE_ORIGIN,
     OPTION_ALLOW_HALF_GLOBALS,
+    OPTION_F16_DENORMAL_MODE,
+    OPTION_F32_DENORMAL_MODE,
+    OPTION_F64_DENORMAL_MODE,
     OPTION_INCLUDE_EMPTY_BUFFERS,
     OPTION_MATRIX_STORAGE_ORDER,
     OPTION_OUTPUT,
@@ -226,6 +229,12 @@ static void print_usage(const char *program_name)
         "                        is only meaningful for fx_4_0 and fx_4_1 profiles.\n"
         "  --allow-half-globals  Allow half globals in shader model 1-5 target profiles,\n"
         "                        by handling them as floats.\n"
+        "  --f16-denormal-mode=<denormal_mode>\n"
+        "  --f32-denormal-mode=<denormal_mode>\n"
+        "  --f64-denormal-mode=<denormal_mode>\n"
+        "                        Override the denormal mode for floating-point types.\n"
+        "                        Valid values are 'any', 'preserve' and 'ftz' (flush to\n"
+        "                        zero).\n"
         "  --matrix-storage-order=<order>\n"
         "                        Specify the default matrix storage order. Valid values\n"
         "                        are 'column' (default) and 'row'.\n"
@@ -281,6 +290,8 @@ struct options
 
     enum vkd3d_shader_spirv_extension *spirv_extensions;
     unsigned int spirv_extension_count;
+
+    bool uses_spirv_float_controls;
 };
 
 static void add_compile_option(struct options *options,
@@ -299,6 +310,33 @@ static void add_compile_option(struct options *options,
             o->value = value;
             return;
         }
+    }
+
+    size = (options->compile_option_count + 1) * sizeof(*o);
+    if (!(options->compile_options = realloc(options->compile_options, size)))
+    {
+        fprintf(stderr, "Out of memory.\n");
+        return;
+    }
+
+    o = &options->compile_options[options->compile_option_count++];
+    o->name = name;
+    o->value = value;
+}
+
+static void add_compile_option_weak(struct options *options,
+        enum vkd3d_shader_compile_option_name name, unsigned int value)
+{
+    struct vkd3d_shader_compile_option *o;
+    unsigned int i;
+    size_t size;
+
+    for (i = 0; i < options->compile_option_count; ++i)
+    {
+        o = &options->compile_options[i];
+
+        if (o->name == name)
+            return;
     }
 
     size = (options->compile_option_count + 1) * sizeof(*o);
@@ -364,6 +402,9 @@ static void add_spirv_extension(struct options *options, const char *name)
     }
 
     options->spirv_extensions[options->spirv_extension_count++] = extension;
+
+    if (extension == VKD3D_SHADER_SPIRV_EXTENSION_KHR_FLOAT_CONTROLS)
+        options->uses_spirv_float_controls = true;
 }
 
 static bool parse_buffer_uav(enum vkd3d_shader_compile_option_buffer_uav *buffer_uav, const char *arg)
@@ -474,6 +515,29 @@ static bool parse_matrix_storage_order(enum vkd3d_shader_compile_option_pack_mat
     return false;
 }
 
+static bool parse_denormal_mode(enum vkd3d_shader_denormal_mode *denormal_mode, const char *arg)
+{
+    if (!strcmp(arg, "any"))
+    {
+        *denormal_mode = VKD3D_SHADER_DENORMAL_MODE_ANY;
+        return true;
+    }
+
+    if (!strcmp(arg, "preserve"))
+    {
+        *denormal_mode = VKD3D_SHADER_DENORMAL_MODE_PRESERVE;
+        return true;
+    }
+
+    if (!strcmp(arg, "ftz"))
+    {
+        *denormal_mode = VKD3D_SHADER_DENORMAL_MODE_FLUSH_TO_ZERO;
+        return true;
+    }
+
+    return false;
+}
+
 static const struct source_type_info *parse_source_type(const char *source)
 {
     unsigned int i;
@@ -552,6 +616,7 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
     enum vkd3d_shader_compile_option_pack_matrix_order pack_matrix_order;
     enum vkd3d_shader_compile_option_fragment_coordinate_origin origin;
     enum vkd3d_shader_compile_option_buffer_uav buffer_uav;
+    enum vkd3d_shader_denormal_mode denormal_mode;
     unsigned int compat_options = 0;
     int option;
 
@@ -565,6 +630,9 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
         {"entry",                      required_argument, NULL, OPTION_ENTRY},
         {"fragment-coordinate-origin", required_argument, NULL, OPTION_FRAGMENT_COORDINATE_ORIGIN},
         {"fx-include-empty-buffers",   no_argument,       NULL, OPTION_INCLUDE_EMPTY_BUFFERS},
+        {"f16-denormal-mode",          required_argument, NULL, OPTION_F16_DENORMAL_MODE},
+        {"f32-denormal-mode",          required_argument, NULL, OPTION_F32_DENORMAL_MODE},
+        {"f64-denormal-mode",          required_argument, NULL, OPTION_F64_DENORMAL_MODE},
         {"matrix-storage-order",       required_argument, NULL, OPTION_MATRIX_STORAGE_ORDER},
         {"output",                     required_argument, NULL, OPTION_OUTPUT},
         {"formatting",                 required_argument, NULL, OPTION_TEXT_FORMATTING},
@@ -627,6 +695,33 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
                     return false;
                 }
                 add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_FRAGMENT_COORDINATE_ORIGIN, origin);
+                break;
+
+            case OPTION_F16_DENORMAL_MODE:
+                if (!parse_denormal_mode(&denormal_mode, optarg))
+                {
+                    fprintf(stderr, "Invalid f16 denormal mode '%s' specified.\n", optarg);
+                    return false;
+                }
+                add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F16, denormal_mode);
+                break;
+
+            case OPTION_F32_DENORMAL_MODE:
+                if (!parse_denormal_mode(&denormal_mode, optarg))
+                {
+                    fprintf(stderr, "Invalid f32 denormal mode '%s' specified.\n", optarg);
+                    return false;
+                }
+                add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F32, denormal_mode);
+                break;
+
+            case OPTION_F64_DENORMAL_MODE:
+                if (!parse_denormal_mode(&denormal_mode, optarg))
+                {
+                    fprintf(stderr, "Invalid f64 denormal mode '%s' specified.\n", optarg);
+                    return false;
+                }
+                add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F64, denormal_mode);
                 break;
 
             case 'h':
@@ -988,9 +1083,24 @@ int main(int argc, char **argv)
             || options.target_type->type == VKD3D_SHADER_TARGET_SPIRV_TEXT)
         add_compile_option(&options, VKD3D_SHADER_COMPILE_OPTION_FEATURE,
                 VKD3D_SHADER_COMPILE_OPTION_FEATURE_INT64 | VKD3D_SHADER_COMPILE_OPTION_FEATURE_FLOAT64);
-    add_compile_option(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F16, VKD3D_SHADER_DENORMAL_MODE_ANY);
-    add_compile_option(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F32, VKD3D_SHADER_DENORMAL_MODE_ANY);
-    add_compile_option(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F64, VKD3D_SHADER_DENORMAL_MODE_ANY);
+
+    switch (options.target_type->type)
+    {
+        case VKD3D_SHADER_TARGET_SPIRV_BINARY:
+        case VKD3D_SHADER_TARGET_SPIRV_TEXT:
+            if (options.uses_spirv_float_controls)
+                break;
+            /* falls through */
+
+        default:
+            add_compile_option_weak(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F16,
+                    VKD3D_SHADER_DENORMAL_MODE_ANY);
+            add_compile_option_weak(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F32,
+                    VKD3D_SHADER_DENORMAL_MODE_ANY);
+            add_compile_option_weak(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F64,
+                    VKD3D_SHADER_DENORMAL_MODE_ANY);
+            break;
+    }
 
     info.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO;
     info.next = &hlsl_source_info;
