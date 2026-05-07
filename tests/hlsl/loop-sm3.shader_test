@@ -1025,3 +1025,79 @@ if(sm>=4) write cbv-0 (0) i32(4)
 if(sm>=4) write cbv-0 (1) f32(33)
 todo(sm<4 | msl & sm>=6) draw quad
 probe (0, 0) f32(6, 0, 0, 33)
+
+
+[pixel shader todo(sm<4)]
+int n; // gets i0
+float c; // gets c0
+
+float4 main() : sv_target
+{
+    float4 sum = 0;
+    float4 ii;
+
+    for (int i = 0; i < n; ++i)
+    {
+        ii = 2 * i;
+        if (ii.z % 2 == 0) // This is true on all iterations.
+            ii /= 2;
+
+        if (((int3)ii.yzx).y < n) // This is simplified.
+            sum += i;
+    }
+    sum.w = c;
+    return sum;
+}
+
+[test]
+if(sm<4) write cbv-i32 (0) i32(6, 0, 0, 0)
+if(sm<4) write cbv-f32 (0) f32(55)
+if(sm>=4) write cbv-0 (0) i32(6)
+if(sm>=4) write cbv-0 (1) f32(55)
+todo(sm<4 | msl & sm>=6) draw quad
+probe (0, 0) f32(15, 15, 15, 55)
+
+
+[pixel shader todo(sm<4)]
+int n; // gets i0 and c0
+float m; // gets c1
+float c; // gets c2
+
+float4 main() : sv_target
+{
+    float4 sum = 0;
+
+    for (int i = 0; i < n; ++i)
+    {
+        float j = 42;
+
+        if (i < 2000) // True on every unrolled iter.
+            j = m;
+
+        // This should not get simplified even though j is copy-propped into m on all unrolled iters.
+        if (j < n)
+            sum += i;
+    }
+    sum.w = c;
+    return sum;
+}
+
+[test]
+if(sm<4) write cbv-i32 (0) i32(8, 0, 0, 0)
+if(sm<4) write cbv-f32 (0) f32(8)
+if(sm<4) write cbv-f32 (4) f32(7)
+if(sm<4) write cbv-f32 (8) f32(777)
+if(sm>=4) write cbv-0 (0) i32(8)
+if(sm>=4) write cbv-0 (1) f32(7)
+if(sm>=4) write cbv-0 (2) f32(777)
+todo(sm<4 | msl & sm>=6) draw quad
+probe (0, 0) f32(28, 28, 28, 777)
+if(sm<4) write cbv-i32 (0) i32(8, 0, 0, 0)
+if(sm<4) write cbv-f32 (0) f32(8)
+if(sm<4) write cbv-f32 (4) f32(9)
+if(sm<4) write cbv-f32 (8) f32(777)
+if(sm>=4) write cbv-0 (0) i32(8)
+if(sm>=4) write cbv-0 (1) f32(9)
+if(sm>=4) write cbv-0 (2) f32(777)
+todo(sm<4 | msl & sm>=6) draw quad
+probe (0, 0) f32(0, 0, 0, 777)
