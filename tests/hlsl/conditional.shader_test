@@ -416,7 +416,7 @@ float4 main() : sv_target
     return a;
 }
 
-[pixel shader fail(sm<6) todo]
+[pixel shader fail(sm<6) todo(sm>=4)]
 uniform float a;
 uniform uint b;
 RWBuffer<float> u;
