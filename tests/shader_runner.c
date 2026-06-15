@@ -63,6 +63,9 @@ typedef int HRESULT;
 #include "vkd3d_test.h"
 #include "shader_runner.h"
 
+#define LOG2_E 1.44269504f
+#define SQRT_LOG2_E 1.20112241f
+
 struct literal
 {
     enum
@@ -2453,6 +2456,162 @@ unsigned int get_vb_stride(const struct shader_runner *runner, unsigned int slot
     }
 
     return stride;
+}
+
+static enum vkd3d_shader_fog_fragment_mode get_fog_fragment_mode(enum fog_mode mode)
+{
+    switch (mode)
+    {
+        case FOG_MODE_DISABLE: return VKD3D_SHADER_FOG_FRAGMENT_NONE;
+        case FOG_MODE_NONE: return VKD3D_SHADER_FOG_FRAGMENT_LINEAR;
+        case FOG_MODE_LINEAR: return VKD3D_SHADER_FOG_FRAGMENT_LINEAR;
+        case FOG_MODE_EXP: return VKD3D_SHADER_FOG_FRAGMENT_EXP;
+        case FOG_MODE_EXP2: return VKD3D_SHADER_FOG_FRAGMENT_EXP2;
+        default: fatal_error("Unhandled fog mode %#x.\n", mode);
+    }
+}
+
+static enum vkd3d_shader_fog_source get_fog_source(const struct shader_runner *runner)
+{
+    if (runner->fog_mode == FOG_MODE_DISABLE)
+        return VKD3D_SHADER_FOG_SOURCE_FOG;
+    else if (runner->fog_mode == FOG_MODE_NONE)
+        return VKD3D_SHADER_FOG_SOURCE_FOG_OR_SPECULAR_W;
+
+    return runner->ortho_fog ? VKD3D_SHADER_FOG_SOURCE_Z : VKD3D_SHADER_FOG_SOURCE_W;
+}
+
+void init_vkd3d_shader_parameters(const struct shader_runner *runner, struct shader_parameters *params)
+{
+    struct vkd3d_shader_parameter1 *parameters = params->parameters;
+
+    parameters[0].name = VKD3D_SHADER_PARAMETER_NAME_RASTERIZER_SAMPLE_COUNT;
+    parameters[0].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[0].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
+    parameters[0].u.immediate_constant.u.u32 = runner->sample_count;
+
+    parameters[1].name = VKD3D_SHADER_PARAMETER_NAME_ALPHA_TEST_FUNC;
+    parameters[1].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[1].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
+    parameters[1].u.immediate_constant.u.u32 = runner->alpha_test_func;
+
+    parameters[2].name = VKD3D_SHADER_PARAMETER_NAME_ALPHA_TEST_REF;
+    parameters[2].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[2].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
+    parameters[2].u.immediate_constant.u.f32 = runner->alpha_test_ref;
+
+    parameters[3].name = VKD3D_SHADER_PARAMETER_NAME_FLAT_INTERPOLATION;
+    parameters[3].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[3].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
+    parameters[3].u.immediate_constant.u.u32 = runner->flat_shading;
+
+    parameters[4].name = VKD3D_SHADER_PARAMETER_NAME_CLIP_PLANE_MASK;
+    parameters[4].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[4].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
+    parameters[4].u.immediate_constant.u.u32 = runner->clip_plane_mask;
+
+    for (unsigned int i = 0; i < 8; ++i)
+    {
+        parameters[5 + i].name = VKD3D_SHADER_PARAMETER_NAME_CLIP_PLANE_0 + i;
+        parameters[5 + i].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+        parameters[5 + i].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32_VEC4;
+        memcpy(parameters[5 + i].u.immediate_constant.u.f32_vec4, &runner->clip_planes[i], 4 * sizeof(float));
+    }
+
+    parameters[13].name = VKD3D_SHADER_PARAMETER_NAME_POINT_SIZE;
+    parameters[13].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[13].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
+    parameters[13].u.immediate_constant.u.f32 = runner->point_size;
+
+    parameters[14].name = VKD3D_SHADER_PARAMETER_NAME_POINT_SIZE_MIN;
+    parameters[14].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[14].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
+    parameters[14].u.immediate_constant.u.f32 = runner->point_size_min;
+
+    parameters[15].name = VKD3D_SHADER_PARAMETER_NAME_POINT_SIZE_MAX;
+    parameters[15].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[15].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
+    parameters[15].u.immediate_constant.u.f32 = runner->point_size_max;
+
+    parameters[16].name = VKD3D_SHADER_PARAMETER_NAME_POINT_SPRITE;
+    parameters[16].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[16].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
+    parameters[16].u.immediate_constant.u.u32 = runner->point_sprite;
+
+    parameters[17].name = VKD3D_SHADER_PARAMETER_NAME_FOG_COLOUR;
+    parameters[17].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[17].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32_VEC4;
+    memcpy(parameters[17].u.immediate_constant.u.f32_vec4, &runner->fog_colour, sizeof(struct vec4));
+
+    parameters[18].name = VKD3D_SHADER_PARAMETER_NAME_FOG_FRAGMENT_MODE;
+    parameters[18].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[18].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
+    parameters[18].u.immediate_constant.u.u32 = get_fog_fragment_mode(runner->fog_mode);
+
+    parameters[19].name = VKD3D_SHADER_PARAMETER_NAME_FOG_END;
+    parameters[19].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[19].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
+
+    parameters[20].name = VKD3D_SHADER_PARAMETER_NAME_FOG_SCALE;
+    parameters[20].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[20].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
+
+    switch (runner->fog_mode)
+    {
+        case FOG_MODE_NONE:
+            parameters[19].u.immediate_constant.u.f32 = 0.0f;
+            parameters[20].u.immediate_constant.u.f32 = -1.0f;
+            break;
+
+        case FOG_MODE_LINEAR:
+            parameters[19].u.immediate_constant.u.f32 = runner->fog_end;
+            parameters[20].u.immediate_constant.u.f32 = 1.0 / (runner->fog_end - runner->fog_start);
+            break;
+
+        case FOG_MODE_EXP:
+            parameters[20].u.immediate_constant.u.f32 = runner->fog_density * LOG2_E;
+            break;
+
+        case FOG_MODE_EXP2:
+            parameters[20].u.immediate_constant.u.f32 = runner->fog_density * SQRT_LOG2_E;
+            break;
+
+        case FOG_MODE_DISABLE:
+            break;
+    }
+
+    parameters[21].name = VKD3D_SHADER_PARAMETER_NAME_FOG_SOURCE;
+    parameters[21].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[21].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
+    parameters[21].u.immediate_constant.u.u32 = get_fog_source(runner);
+
+    for (unsigned int i = 0; i < 6; ++i)
+    {
+        parameters[22 + i].name = VKD3D_SHADER_PARAMETER_NAME_BUMP_MATRIX_0 + i;
+        parameters[22 + i].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+        parameters[22 + i].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32_VEC4;
+        memcpy(parameters[22 + i].u.immediate_constant.u.f32_vec4, runner->bump[i].matrix, sizeof(struct vec4));
+
+        parameters[28 + i].name = VKD3D_SHADER_PARAMETER_NAME_BUMP_LUMINANCE_SCALE_0 + i;
+        parameters[28 + i].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+        parameters[28 + i].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
+        parameters[28 + i].u.immediate_constant.u.f32 = runner->bump[i].luminance_scale;
+
+        parameters[34 + i].name = VKD3D_SHADER_PARAMETER_NAME_BUMP_LUMINANCE_OFFSET_0 + i;
+        parameters[34 + i].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+        parameters[34 + i].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
+        parameters[34 + i].u.immediate_constant.u.f32 = runner->bump[i].luminance_offset;
+    }
+
+    parameters[40].name = VKD3D_SHADER_PARAMETER_NAME_PROJECTED_TEXTURE_MASK;
+    parameters[40].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    parameters[40].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
+    parameters[40].u.immediate_constant.u.u32 = runner->projected_texture_mask;
+
+    params->info.type = VKD3D_SHADER_STRUCTURE_TYPE_PARAMETER_INFO;
+    params->info.next = NULL;
+    params->info.parameter_count = ARRAY_SIZE(params->parameters);
+    params->info.parameters = params->parameters;
 }
 
 static HRESULT map_special_hrs(HRESULT hr)
