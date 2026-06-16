@@ -749,7 +749,7 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
     struct vkd3d_shader_combined_resource_sampler *sampler;
     enum vkd3d_shader_spirv_extension spirv_extensions[1];
     struct vkd3d_shader_resource_binding *binding;
-    struct vkd3d_shader_parameter parameters[1];
+    struct shader_parameters params;
     unsigned int count, i;
     char *messages;
     int ret;
@@ -835,15 +835,12 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
         info.next = &interface_info;
     }
 
-    if (shader_type == SHADER_TYPE_DS)
-    {
-        interface_info.next = &domain_info;
+    interface_info.next = &domain_info;
 
-        domain_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_DOMAIN_SHADER_TARGET_INFO;
-        domain_info.next = NULL;
-        domain_info.output_primitive = runner->output_primitive;
-        domain_info.partitioning = runner->partitioning;
-    }
+    domain_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_DOMAIN_SHADER_TARGET_INFO;
+    domain_info.next = &params.info;
+    domain_info.output_primitive = runner->output_primitive;
+    domain_info.partitioning = runner->partitioning;
 
     for (i = 0; i < ARRAY_SIZE(runner->r.uniform_buffers); ++i)
     {
@@ -893,13 +890,7 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
     interface_info.combined_samplers = runner->combined_samplers;
     interface_info.combined_sampler_count = runner->combined_sampler_count;
 
-    parameters[0].name = VKD3D_SHADER_PARAMETER_NAME_RASTERIZER_SAMPLE_COUNT;
-    parameters[0].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[0].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[0].u.immediate_constant.u.u32 = runner->r.sample_count;
-
-    spirv_info.parameter_count = ARRAY_SIZE(parameters);
-    spirv_info.parameters = parameters;
+    init_vkd3d_shader_parameters(&runner->r, &params);
 
     ret = vkd3d_shader_compile(&info, out, &messages);
     if (messages && vkd3d_test_state.debug_level)
@@ -1021,13 +1012,14 @@ static GLuint create_shader(struct gl_runner *runner, enum shader_type shader_ty
 static ID3D10Blob *compile_hlsl_and_scan(struct gl_runner *runner, enum shader_type type)
 {
     struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
+    struct shader_parameters params;
     enum vkd3d_result ret;
     ID3D10Blob *blob;
 
     if (!(blob = compile_hlsl(&runner->r, type)))
         return NULL;
 
-    info.next = &runner->signatures[type];
+    info.next = &params.info;
     info.source.code = ID3D10Blob_GetBufferPointer(blob);
     info.source.size = ID3D10Blob_GetBufferSize(blob);
     if (runner->r.shader_model < SHADER_MODEL_4_0)
@@ -1035,6 +1027,9 @@ static ID3D10Blob *compile_hlsl_and_scan(struct gl_runner *runner, enum shader_t
     else
         info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
     info.target_type = VKD3D_SHADER_TARGET_SPIRV_BINARY;
+
+    init_vkd3d_shader_parameters(&runner->r, &params);
+    params.info.next = &runner->signatures[type];
 
     runner->signatures[type].type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO;
     runner->signatures[type].next = NULL;
