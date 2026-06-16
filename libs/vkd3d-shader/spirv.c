@@ -3863,38 +3863,6 @@ static uint32_t spirv_compiler_emit_variable(struct spirv_compiler *compiler, st
             storage_class, data_type, component_count, NULL, 0);
 }
 
-static const struct vkd3d_spec_constant_info
-{
-    enum vkd3d_shader_parameter_name name;
-    union
-    {
-        uint32_t u;
-        float f;
-    } default_value;
-    const char *debug_name;
-}
-vkd3d_shader_parameters[] =
-{
-    {VKD3D_SHADER_PARAMETER_NAME_RASTERIZER_SAMPLE_COUNT, {.u = 1}, "sample_count"},
-    {VKD3D_SHADER_PARAMETER_NAME_ALPHA_TEST_REF, {.f = 0.0f}, "alpha_test_ref"},
-    {VKD3D_SHADER_PARAMETER_NAME_FOG_END, {.f = 1.0f}, "fog_end"},
-    {VKD3D_SHADER_PARAMETER_NAME_FOG_SCALE, {.f = 1.0f}, "fog_scale"},
-};
-
-static const struct vkd3d_spec_constant_info *get_spec_constant_info(enum vkd3d_shader_parameter_name name)
-{
-    unsigned int i;
-
-    for (i = 0; i < ARRAY_SIZE(vkd3d_shader_parameters); ++i)
-    {
-        if (vkd3d_shader_parameters[i].name == name)
-            return &vkd3d_shader_parameters[i];
-    }
-
-    FIXME("Unhandled parameter name %#x.\n", name);
-    return NULL;
-}
-
 static uint32_t spirv_compiler_alloc_spec_constant_id(struct spirv_compiler *compiler, unsigned int count)
 {
     uint32_t ret;
@@ -3936,9 +3904,9 @@ static uint32_t spirv_compiler_emit_spec_constant(struct spirv_compiler *compile
 {
     uint32_t scalar_type_id, vector_type_id, id, default_value, components[4];
     struct vkd3d_spirv_builder *builder = &compiler->spirv_builder;
-    const struct vkd3d_spec_constant_info *info;
+    const struct vkd3d_default_parameter_info *info;
 
-    info = get_spec_constant_info(name);
+    info = vkd3d_get_default_parameter_info(name);
     default_value = info ? info->default_value.u : 0;
 
     scalar_type_id = spirv_get_type_id(compiler, type, 1);

@@ -741,6 +741,26 @@ static void fill_shader_dump_data(const struct vkd3d_shader_compile_info *compil
     data->target_suffix = shader_get_target_type_suffix(compile_info->target_type);
 }
 
+static const struct vkd3d_default_parameter_info default_parameters[] =
+{
+    {VKD3D_SHADER_PARAMETER_NAME_RASTERIZER_SAMPLE_COUNT, {.u = 1}, "sample_count"},
+    {VKD3D_SHADER_PARAMETER_NAME_ALPHA_TEST_REF, {.f = 0.0f}, "alpha_test_ref"},
+    {VKD3D_SHADER_PARAMETER_NAME_FOG_END, {.f = 1.0f}, "fog_end"},
+    {VKD3D_SHADER_PARAMETER_NAME_FOG_SCALE, {.f = 1.0f}, "fog_scale"},
+};
+
+const struct vkd3d_default_parameter_info *vkd3d_get_default_parameter_info(enum vkd3d_shader_parameter_name name)
+{
+    for (unsigned int i = 0; i < ARRAY_SIZE(default_parameters); ++i)
+    {
+        if (default_parameters[i].name == name)
+            return &default_parameters[i];
+    }
+
+    FIXME("Unhandled parameter name %#x.\n", name);
+    return NULL;
+}
+
 static void init_scan_signature_info(const struct vkd3d_shader_compile_info *info)
 {
     struct vkd3d_shader_scan_signature_info *signature_info;

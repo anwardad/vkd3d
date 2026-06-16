@@ -1956,6 +1956,19 @@ static inline size_t bytecode_get_size(struct vkd3d_bytecode_buffer *buffer)
 float vkd3d_parse_float(const char *s, vkd3d_locale l);
 uint32_t vkd3d_parse_integer(const char *s);
 
+struct vkd3d_default_parameter_info
+{
+    enum vkd3d_shader_parameter_name name;
+    union
+    {
+        uint32_t u;
+        float f;
+    } default_value;
+    const char *debug_name;
+};
+
+const struct vkd3d_default_parameter_info *vkd3d_get_default_parameter_info(enum vkd3d_shader_parameter_name name);
+
 struct vkd3d_shader_message_context
 {
     enum vkd3d_shader_log_level log_level;
