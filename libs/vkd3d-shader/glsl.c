@@ -310,6 +310,10 @@ static void shader_glsl_print_operand_name(struct vkd3d_string_buffer *buffer,
             vkd3d_string_buffer_printf(buffer, "o_mask");
             break;
 
+        case VSIR_REGISTER_OUT_POINT_SIZE:
+            vkd3d_string_buffer_printf(buffer, "gl_PointSize");
+            break;
+
         default:
             vkd3d_glsl_compiler_error(gen, VKD3D_SHADER_ERROR_GLSL_INTERNAL,
                     "Internal compiler error: Unhandled register type \"%s\" (%#x).",
