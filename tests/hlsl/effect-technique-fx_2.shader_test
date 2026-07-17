@@ -85,6 +85,53 @@ technique10
 {
 }
 
+[effect]
+float4 PS_Main() : sv_target
+{
+    return float4(0, 0, 0, 0);
+}
+
+technique
+{
+    pass
+    {
+        PixelShader = compile ps_2_0 PS_Main();
+    }
+}
+
+[effect]
+float4 VS_Main() : sv_position
+{
+    return 0;
+}
+
+technique
+{
+    pass
+    {
+        VertexShader = compile vs_2_0 VS_Main();
+    }
+}
+
+[effect]
+float4 PS_Main() : sv_target
+{
+    return float4(0, 0, 0, 0);
+}
+float4 VS_Main() : sv_position
+{
+    return 0;
+}
+
+technique
+{
+    pass
+    {
+        PixelShader = compile ps_2_0 PS_Main();
+        VertexShader = compile vs_2_0 VS_Main();
+    }
+}
+
 % Effects without techniques are not allowed for fx_2_0
 [effect fail]
 float4 f;
