@@ -61,9 +61,9 @@ float4 main(centroid float2 t : TEXCOORD0) : SV_Target
 [test]
 clear rtv-0 f32(1.0, 1.0, 1.0, 1.0)
 draw triangle list 3
-probe (1, 1) f32(0.5, 0.5, 0.5, 0.5)
+bug(radeonsi) probe (1, 1) f32(0.5, 0.5, 0.5, 0.5)
 probe (638, 1) f32(0.0, 0.0, 0.0, 0.0)
-probe (1, 478) f32(0.5, 0.5, 0.5, 0.5)
+bug(radeonsi) probe (1, 478) f32(0.5, 0.5, 0.5, 0.5)
 probe (638, 479) f32(0.0, 0.0, 0.0, 0.0)
 
 [pixel shader]
@@ -82,9 +82,9 @@ float4 main(float2 t : TEXCOORD0_centRoid) : SV_Target
 [test]
 clear rtv-0 f32(1.0, 1.0, 1.0, 1.0)
 draw triangle list 3
-probe (1, 1) f32(0.5, 0.5, 0.5, 0.5)
+bug(radeonsi) probe (1, 1) f32(0.5, 0.5, 0.5, 0.5)
 probe (638, 1) f32(0.0, 0.0, 0.0, 0.0)
-probe (1, 478) f32(0.5, 0.5, 0.5, 0.5)
+bug(radeonsi) probe (1, 478) f32(0.5, 0.5, 0.5, 0.5)
 probe (638, 479) f32(0.0, 0.0, 0.0, 0.0)
 
 [pixel shader]
@@ -108,9 +108,9 @@ float4 main(ps_in data) : SV_Target
 [test]
 clear rtv-0 f32(1.0, 1.0, 1.0, 1.0)
 draw triangle list 3
-probe (1, 1) f32(0.5, 0.5, 0.5, 0.5)
+bug(radeonsi) probe (1, 1) f32(0.5, 0.5, 0.5, 0.5)
 probe (638, 1) f32(0.0, 0.0, 0.0, 0.0)
-probe (1, 478) f32(0.5, 0.5, 0.5, 0.5)
+bug(radeonsi) probe (1, 478) f32(0.5, 0.5, 0.5, 0.5)
 probe (638, 479) f32(0.0, 0.0, 0.0, 0.0)
 
 % The "_centroid" semantic modifier can be specified together with the "centroid" prefix attribute.
@@ -130,9 +130,9 @@ float4 main(centroid float2 t : TEXCOORD0_centroid) : SV_Target
 [test]
 clear rtv-0 f32(1.0, 1.0, 1.0, 1.0)
 draw triangle list 3
-probe (1, 1) f32(0.5, 0.5, 0.5, 0.5)
+bug(radeonsi) probe (1, 1) f32(0.5, 0.5, 0.5, 0.5)
 probe (638, 1) f32(0.0, 0.0, 0.0, 0.0)
-probe (1, 478) f32(0.5, 0.5, 0.5, 0.5)
+bug(radeonsi) probe (1, 478) f32(0.5, 0.5, 0.5, 0.5)
 probe (638, 479) f32(0.0, 0.0, 0.0, 0.0)
 
 % The semantic name is this case is "TEXCOORD_centroid", which is not valid for SM < 4.
