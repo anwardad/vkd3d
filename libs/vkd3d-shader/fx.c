@@ -2898,6 +2898,22 @@ static void write_fxlc_expr(struct fxlvm_writter *fxlvm, const struct hlsl_ir_ex
             break;
         }
 
+        case HLSL_OP1_LOGIC_NOT:
+        {
+            struct fxlc_register regs[] =
+            {
+                write_fxlc_node(fxlvm, lhs),
+                set_cli_entry(fxlvm, 0),
+                set_cli_entry(fxlvm, 1),
+            };
+
+            if (fxlvm->cli.type != FXLVM_CLI_FLOAT)
+                fxlvm->cli.type = FXLVM_CLI_UINT;
+
+            write_fxlc_instr(fxlvm, expr->node.data_type, FXLC_MOVC, ARRAY_SIZE(regs), regs, dst);
+            break;
+        }
+
         case HLSL_OP1_BIT_NOT:
         case HLSL_OP1_CEIL:
         case HLSL_OP1_COS:
