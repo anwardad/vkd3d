@@ -35,6 +35,10 @@ DepthStencilState depth {
 };
 
 technique10 exprs {
+    pass ABS {
+        SetDepthStencilState(depth, abs(stencil));
+    }
+
     pass FLOOR {
         SetDepthStencilState(depth, floor(stencil));
     }

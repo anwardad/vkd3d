@@ -2862,6 +2862,42 @@ static void write_fxlc_expr(struct fxlvm_writter *fxlvm, const struct hlsl_ir_ex
             write_fxlc_cast(fxlvm, lhs->data_type, write_fxlc_node(fxlvm, lhs), expr->node.data_type, dst);
             break;
 
+        case HLSL_OP1_ABS:
+        {
+            struct fxlc_register regs[2], reg;
+            enum fxlvm_opcode neg, max;
+
+            if (!hlsl_is_numeric_type(lhs->data_type))
+                break;
+
+            /* abs() is mapped to either a mov, or [i]neg + [i]max */
+            reg = write_fxlc_node(fxlvm, lhs);
+            switch (lhs->data_type->e.numeric.type)
+            {
+                case HLSL_TYPE_UINT:
+                    write_fxlc_instr(fxlvm, expr->node.data_type, FXLC_MOV, 1, &reg, dst);
+                    goto out;
+                case HLSL_TYPE_INT:
+                    neg = FXLC_INEG;
+                    max = FXLC_IMAX;
+                    break;
+                case HLSL_TYPE_FLOAT:
+                    neg = FXLC_NEG;
+                    max = FXLC_MAX;
+                    break;
+
+                default:
+                    goto out;
+            }
+
+            regs[0] = temp_register(fxlvm);
+            write_fxlc_instr(fxlvm, expr->node.data_type, neg, 1, &reg, regs[0]);
+
+            regs[1] = reg;
+            write_fxlc_instr(fxlvm, expr->node.data_type, max, ARRAY_SIZE(regs), regs, dst);
+            break;
+        }
+
         case HLSL_OP1_BIT_NOT:
         case HLSL_OP1_CEIL:
         case HLSL_OP1_COS:
@@ -2926,6 +2962,7 @@ static void write_fxlc_expr(struct fxlvm_writter *fxlvm, const struct hlsl_ir_ex
             break;
     }
 
+out:
     fxlvm->registers = allocations;
 }
 
