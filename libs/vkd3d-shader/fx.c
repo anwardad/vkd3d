@@ -133,6 +133,45 @@ enum fxlvm_opcode {
     FXLC_D3DS_DOTSWIZ   = 0x70e,
     FXLC_D3DS_NOISESWIZ = 0x711,
 };
+
+struct fx_4_ctab
+{
+    uint32_t header_size;
+    uint32_t creator_offset;
+    uint32_t version; /* unsure */
+    uint32_t vars_count;
+    uint32_t vars_offset;
+    uint32_t flags;
+    uint32_t target_string;
+};
+
+enum fxlvm_cli_type {
+    FXLVM_CLI_NONE,
+    FXLVM_CLI_UINT,
+    FXLVM_CLI_FLOAT,
+};
+
+struct fx_4_ctab_entry
+{
+    uint32_t name;
+    uint16_t register_set;
+    uint16_t register_index;
+    uint16_t register_count;
+    uint16_t reserved;
+    uint32_t typeinfo;
+    uint32_t default_value;
+};
+
+struct fxlc_arg
+{
+    uint32_t index_count;
+    struct fxlc_register
+    {
+        uint32_t type;
+        uint32_t address;
+    } registers[/* .index_count + 1 */];
+};
+
 struct rhs_named_value
 {
     const char *name;
@@ -2552,6 +2591,447 @@ static uint32_t write_fx_shader(enum fx_shader_type type, const struct hlsl_ir_c
     return ret;
 }
 
+struct fxlvm_writter {
+    struct fx_write_context *fx;
+    struct vkd3d_bytecode_buffer code;
+    struct {
+        enum fxlvm_cli_type type;
+        size_t count, size;
+        float *entries;
+    } cli;
+    size_t instruction_count;
+    uint32_t registers, register_index;
+};
+
+static void write_fxlc_arg(struct fxlvm_writter *fxlvm, size_t count, const struct fxlc_register *registers/*[count]*/)
+{
+    VKD3D_ASSERT(count > 0);
+
+    put_u32(&fxlvm->code, count - 1);
+    for (size_t i = 0; i < count; i++)
+    {
+        put_u32(&fxlvm->code, registers[i].type);
+        put_u32(&fxlvm->code, registers[i].address);
+    }
+}
+
+static inline void write_fxlc_op(struct fxlvm_writter *fxlvm, enum fxlvm_opcode op, uint32_t component_count)
+{
+    put_u32(&fxlvm->code, (op << FX_FXLC_OPCODE_SHIFT) | component_count);
+}
+
+static void write_fxlc_expr(struct fxlvm_writter *fxlvm,
+        const struct hlsl_ir_expr *expr, struct fxlc_register dst);
+
+static struct fxlc_register temp_register(struct fxlvm_writter *fxlvm)
+{
+    struct fxlc_register reg = { .type = FX_FXLC_REG_TEMP, .address = -1 };
+
+    for (size_t i = 0; i < sizeof(fxlvm->registers); i++)
+    {
+        if ((fxlvm->registers & 1 << i))
+            continue;
+        fxlvm->registers |= 1 << i;
+        reg.address = i * 4;
+        break;
+    }
+
+    return reg;
+}
+
+static struct fxlc_register set_cli_entry(struct fxlvm_writter *fxlvm, float value)
+{
+    struct fxlc_register reg = { .type = FX_FXLC_REG_LITERAL, .address = -1 };
+
+    if (!vkd3d_array_reserve((void **)&fxlvm->cli.entries, &fxlvm->cli.size,
+            fxlvm->cli.count + 1, sizeof(*fxlvm->cli.entries)))
+        return reg;
+
+    for (size_t i = 0; i < fxlvm->cli.count; i++)
+        if (fxlvm->cli.entries[i] == value)
+        {
+            reg.address = i;
+            return reg;
+        }
+    fxlvm->cli.entries[fxlvm->cli.count] = value;
+    reg.address = fxlvm->cli.count++;
+    return reg;
+}
+
+static struct fxlc_register write_fxlc_node(struct fxlvm_writter *fxlvm, const struct hlsl_ir_node *node) {
+    struct hlsl_ctx *ctx = fxlvm->fx->ctx;
+    uint32_t offset = 0;
+
+    switch (node->type) {
+        case HLSL_IR_CONSTANT:
+        {
+            struct hlsl_ir_constant *constant = hlsl_ir_constant(node);
+
+            switch (constant->node.data_type->e.numeric.type)
+            {
+                case HLSL_TYPE_FLOAT:
+                    fxlvm->cli.type = FXLVM_CLI_FLOAT;
+                    return set_cli_entry(fxlvm, constant->value.u[0].f);
+                case HLSL_TYPE_INT:
+                    if (fxlvm->cli.type != FXLVM_CLI_FLOAT)
+                        fxlvm->cli.type = FXLVM_CLI_UINT;
+                    return set_cli_entry(fxlvm, constant->value.u[0].i);
+                case HLSL_TYPE_UINT:
+                    if (fxlvm->cli.type != FXLVM_CLI_FLOAT)
+                        fxlvm->cli.type = FXLVM_CLI_UINT;
+                    return set_cli_entry(fxlvm, constant->value.u[0].u);
+                default:
+                    hlsl_fixme(ctx, &node->loc, "Unsupported constant type.");
+                    break;
+            }
+            break;
+        }
+        case HLSL_IR_SWIZZLE:
+        {
+            size_t count = hlsl_type_component_count(node->data_type);
+            struct hlsl_ir_swizzle *swizzle = hlsl_ir_swizzle(node);
+
+            node = swizzle->val.node;
+            if (node->type != HLSL_IR_LOAD || node->data_type->class != HLSL_CLASS_VECTOR)
+            {
+                hlsl_fixme(ctx, &node->loc, "Unsupported swizzle value type.");
+                break;
+            }
+
+            if (count != 1)
+            {
+                hlsl_fixme(ctx, &node->loc, "Unsupported component count %zu in sizzle.", count);
+                break;
+            }
+
+            offset = hlsl_swizzle_get_component(swizzle->u.vector, 0);
+        }
+        /* fall-through */
+        case HLSL_IR_LOAD:
+        {
+            struct hlsl_ir_var *var = hlsl_ir_load(node)->src.var;
+            struct hlsl_reg *reg = &var->regs[HLSL_REGSET_NUMERIC];
+
+            if (node->data_type->class != HLSL_CLASS_SCALAR && node->data_type->class != HLSL_CLASS_VECTOR)
+            {
+                hlsl_fixme(ctx, &node->loc, "Unsupported variable type '%s'.", debug_hlsl_type(ctx, node->data_type));
+                break;
+            }
+
+            if (!reg->allocated) {
+                *reg = (struct hlsl_reg) {
+                    .allocated = true,
+                    .index = fxlvm->register_index
+                };
+                fxlvm->register_index += var->data_type->reg_size[HLSL_REGSET_NUMERIC];
+            }
+
+            return (struct fxlc_register) { FX_FXLC_REG_CB, reg->index * 4 + offset };
+        }
+
+        case HLSL_IR_EXPR: {
+            struct fxlc_register reg = temp_register(fxlvm);
+            write_fxlc_expr(fxlvm, hlsl_ir_expr(node), reg);
+            return reg;
+        }
+
+        case HLSL_IR_INDEX:
+            hlsl_fixme(ctx, &node->loc, "Variable indexing in fx expression.");
+            break;
+        default:
+            hlsl_fixme(ctx, &node->loc, "Unsupported node type.");
+            break;
+    }
+    return (struct fxlc_register) { FX_FXLC_REG_TEMP, -1 };
+}
+
+static void write_fxlc_instr(struct fxlvm_writter *fxlvm, const struct hlsl_type *type,
+        enum fxlvm_opcode op, size_t arg_count, const struct fxlc_register *regs,
+        const struct fxlc_register dst)
+{
+    write_fxlc_op(fxlvm, op, hlsl_type_component_count(type));
+
+    put_u32(&fxlvm->code, arg_count);
+    for (size_t i = 0; i < arg_count; i++)
+        write_fxlc_arg(fxlvm, 1, &regs[i]);
+    write_fxlc_arg(fxlvm, 1, &dst);
+    fxlvm->instruction_count++;
+}
+
+struct {
+    enum hlsl_base_type from, to;
+    enum fxlvm_opcode op;
+} cast_map[] = {
+    { .from = HLSL_TYPE_INT,   .to = HLSL_TYPE_FLOAT, .op = FXLC_ITOF },
+    { .from = HLSL_TYPE_UINT,  .to = HLSL_TYPE_FLOAT, .op = FXLC_UTOF },
+    { .from = HLSL_TYPE_FLOAT, .to = HLSL_TYPE_INT,   .op = FXLC_FTOI },
+    { .from = HLSL_TYPE_FLOAT, .to = HLSL_TYPE_UINT,  .op = FXLC_FTOU },
+    { .from = HLSL_TYPE_BOOL,  .to = HLSL_TYPE_FLOAT, .op = FXLC_BTOF },
+    { .from = HLSL_TYPE_BOOL,  .to = HLSL_TYPE_INT,   .op = FXLC_BTOI },
+    { .from = HLSL_TYPE_FLOAT, .to = HLSL_TYPE_BOOL,  .op = FXLC_FTOB },
+    { .from = HLSL_TYPE_INT,   .to = HLSL_TYPE_BOOL,  .op = FXLC_ITOB },
+};
+
+static void write_fxlc_cast(struct fxlvm_writter *fxlvm, struct hlsl_type *from,
+        struct fxlc_register reg, struct hlsl_type *to, struct fxlc_register dst)
+{
+    enum hlsl_base_type from_type = from->e.numeric.type, to_type = to->e.numeric.type;
+    struct hlsl_ctx *ctx = fxlvm->fx->ctx;
+
+    if (to->class != HLSL_CLASS_SCALAR)
+        goto type_error;
+
+    if (from_type != HLSL_TYPE_FLOAT && to_type != HLSL_TYPE_FLOAT) {
+        struct fxlc_register tmp = temp_register(fxlvm);
+
+        write_fxlc_instr(fxlvm, ctx->builtin_types.scalar[HLSL_TYPE_FLOAT],
+            to_type == HLSL_TYPE_INT ? FXLC_ITOF : FXLC_UTOF, 1, &reg, tmp);
+        reg = tmp;
+        from_type = HLSL_TYPE_FLOAT;
+    }
+
+    for (size_t i = 0; i < ARRAY_SIZE(cast_map); i++) {
+        if (cast_map[i].from != from_type || cast_map[i].to != to_type)
+            continue;
+        write_fxlc_instr(fxlvm, to, cast_map[i].op, 1, &reg, dst);
+        return;
+    }
+
+type_error:
+    {
+        struct vkd3d_string_buffer *from_string = hlsl_type_to_string(ctx, from);
+        struct vkd3d_string_buffer *to_string = hlsl_type_to_string(ctx, to);
+        hlsl_fixme(fxlvm->fx->ctx, NULL, "Unsupported cast from '%s' to '%s'.", from_string->buffer, to_string->buffer);
+        hlsl_release_string_buffer(ctx, from_string);
+        hlsl_release_string_buffer(ctx, to_string);
+    }
+    return;
+}
+
+static const struct {
+    enum fxlvm_opcode f, i, u;
+} opcode_map[] = {
+    [HLSL_OP1_BIT_NOT] = { .f = FXLC_NOT },
+    [HLSL_OP1_CEIL]    = { .f = FXLC_CEIL },
+    [HLSL_OP1_COS]     = { .f = FXLC_COS },
+    [HLSL_OP1_EXP2]    = { .f = FXLC_EXP },
+    [HLSL_OP1_FLOOR]   = { .f = FXLC_FLOOR },
+    [HLSL_OP1_LOG2]    = { .f = FXLC_LOG },
+    [HLSL_OP1_NOISE]   = { .f = FXLC_NOISE },
+    [HLSL_OP1_ROUND]   = { .f = FXLC_ROUND },
+    [HLSL_OP1_SIN]     = { .f = FXLC_SIN },
+    [HLSL_OP1_SQRT]    = { .f = FXLC_SQRT },
+    [HLSL_OP1_NEG]     = { .f = FXLC_NEG, .i = FXLC_INEG },
+
+    [HLSL_OP2_ADD] = { .f = FXLC_ADD, .i = FXLC_IADD },
+    [HLSL_OP2_MUL] = { .f = FXLC_MUL, .i = FXLC_IMUL },
+    [HLSL_OP2_DIV] = { .f = FXLC_DIV, .u = FXLC_UDIV },
+    [HLSL_OP2_MIN] = { .f = FXLC_MIN, .i = FXLC_IMIN, .u = FXLC_UMIN },
+    [HLSL_OP2_MAX] = { .f = FXLC_MAX, .i = FXLC_IMAX, .u = FXLC_UMAX },
+
+    [HLSL_OP2_BIT_AND] = { .f = FXLC_AND },
+    [HLSL_OP2_BIT_OR]  = { .f = FXLC_OR },
+    [HLSL_OP2_BIT_XOR] = { .f = FXLC_XOR },
+    [HLSL_OP2_DOT]     = { .f = FXLC_DOT },
+};
+
+static struct fxlc_register fxlc_ensure_float(struct fxlvm_writter *fxlvm, struct hlsl_type *data_type, struct fxlc_register reg)
+{
+    struct hlsl_ctx *ctx = fxlvm->fx->ctx;
+    struct fxlc_register tmp;
+
+    if (hlsl_type_is_floating_point(data_type))
+        return reg;
+
+    tmp = temp_register(fxlvm);
+    write_fxlc_cast(fxlvm, data_type, reg,
+        ctx->builtin_types.scalar[HLSL_TYPE_FLOAT], tmp);
+    return tmp;
+}
+
+static void write_fxlc_expr(struct fxlvm_writter *fxlvm, const struct hlsl_ir_expr *expr, struct fxlc_register dst)
+{
+    const struct hlsl_ir_node *lhs = expr->operands[0].node, *rhs = expr->operands[1].node;
+    unsigned allocations = fxlvm->registers;
+    struct hlsl_ctx *ctx = fxlvm->fx->ctx;
+    enum fxlvm_opcode op;
+
+    switch (expr->op)
+    {
+        case HLSL_OP1_CAST:
+            write_fxlc_cast(fxlvm, lhs->data_type, write_fxlc_node(fxlvm, lhs), expr->node.data_type, dst);
+            break;
+
+        case HLSL_OP1_BIT_NOT:
+        case HLSL_OP1_CEIL:
+        case HLSL_OP1_COS:
+        case HLSL_OP1_EXP2:
+        case HLSL_OP1_FLOOR:
+        case HLSL_OP1_LOG2:
+        case HLSL_OP1_NOISE:
+        case HLSL_OP1_ROUND:
+        case HLSL_OP1_SIN:
+        case HLSL_OP1_SQRT:
+        case HLSL_OP1_NEG:
+        {
+            struct fxlc_register reg = write_fxlc_node(fxlvm, lhs);
+
+            if (opcode_map[expr->op].u && hlsl_type_is_unsigned_integer(lhs->data_type))
+                op = opcode_map[expr->op].u;
+            else if (opcode_map[expr->op].i && hlsl_type_is_integer(lhs->data_type))
+                op = opcode_map[expr->op].i;
+            else
+            {
+                op = opcode_map[expr->op].f;
+                reg = fxlc_ensure_float(fxlvm, lhs->data_type, reg);
+            }
+
+            write_fxlc_instr(fxlvm, expr->node.data_type, op, 1, &reg, dst);
+            break;
+        }
+
+        case HLSL_OP2_BIT_AND:
+        case HLSL_OP2_BIT_OR:
+        case HLSL_OP2_BIT_XOR:
+        case HLSL_OP2_ADD:
+        case HLSL_OP2_DIV:
+        case HLSL_OP2_MUL:
+        case HLSL_OP2_DOT:
+        case HLSL_OP2_MIN:
+        case HLSL_OP2_MAX:
+        {
+            struct fxlc_register regs[] =
+            {
+                write_fxlc_node(fxlvm, lhs),
+                write_fxlc_node(fxlvm, rhs)
+            };
+
+            if (opcode_map[expr->op].u && hlsl_type_is_unsigned_integer(lhs->data_type) && hlsl_type_is_unsigned_integer(rhs->data_type))
+                op = opcode_map[expr->op].u;
+            else if (opcode_map[expr->op].i && hlsl_type_is_signed_integer(lhs->data_type) && hlsl_type_is_integer(rhs->data_type))
+                op = opcode_map[expr->op].i;
+            else
+            {
+                op = opcode_map[expr->op].f;
+                regs[0] = fxlc_ensure_float(fxlvm, lhs->data_type, regs[0]);
+                regs[1] = fxlc_ensure_float(fxlvm, rhs->data_type, regs[1]);
+            }
+
+            write_fxlc_instr(fxlvm, expr->node.data_type, op, ARRAY_SIZE(regs), regs, dst);
+            break;
+        }
+
+        default:
+            hlsl_fixme(ctx, &expr->node.loc, "Unsupported expression '%s'.", debug_hlsl_expr_op(expr->op));
+            break;
+    }
+
+    fxlvm->registers = allocations;
+}
+
+enum fxlvm_sections {
+    FXLVM_CTAB,
+    FXLVM_FXLC,
+    FXLVM_CLI,
+    FXLVM_MAX
+};
+
+static uint32_t write_ctab(struct hlsl_ctx *ctx, struct vkd3d_bytecode_buffer *ctab)
+{
+    size_t offset, header_offset;
+    struct fx_4_ctab_entry entry;
+    struct hlsl_ir_var *var;
+    struct fx_4_ctab header;
+    size_t count = 0;
+
+    header_offset = bytecode_reserve_bytes(ctab, sizeof(header));
+
+    LIST_FOR_EACH_ENTRY(var, &ctx->globals->vars, struct hlsl_ir_var, scope_entry)
+        count += var->regs[HLSL_REGSET_NUMERIC].allocated;
+
+    header.header_size = sizeof(header);
+    header.vars_count = count;
+    header.vars_offset = offset = bytecode_reserve_bytes(ctab, sizeof(entry) * count);
+
+    LIST_FOR_EACH_ENTRY(var, &ctx->globals->vars, struct hlsl_ir_var, scope_entry)
+    {
+        if (!var->regs[HLSL_REGSET_NUMERIC].allocated)
+            continue;
+        entry.name = put_string(ctab, var->name),
+        entry.register_set = D3DXRS_FLOAT4,
+        entry.register_index = var->regs[HLSL_REGSET_NUMERIC].index,
+        entry.register_count = var->data_type->reg_size[HLSL_REGSET_NUMERIC],
+        bytecode_set_bytes(ctab, offset, &entry, sizeof(entry));
+        offset += sizeof(entry);
+    }
+
+    header.creator_offset = put_string(ctab, vkd3d_shader_get_version(NULL, NULL));
+    bytecode_set_bytes(ctab, header_offset, &header, sizeof(header));
+
+    return header.vars_offset;
+}
+
+static uint32_t write_fxlvm_expr(const struct hlsl_ir_expr *expr, struct fx_write_context *fx)
+{
+    struct vkd3d_shader_dxbc_section_desc sections[FXLVM_MAX];
+    uint32_t offset = 0, count_offset, section_count = 0;
+    struct vkd3d_bytecode_buffer ctab = {0}, cli = {0};
+    struct fxlvm_writter fxlvm = { .fx = fx };
+    struct vkd3d_shader_code dxbc = {0};
+    struct hlsl_ir_var *var;
+
+    LIST_FOR_EACH_ENTRY(var, &fx->ctx->globals->vars, struct hlsl_ir_var, scope_entry)
+        memset(var->regs, 0, sizeof(var->regs));
+
+    count_offset = put_u32(&fxlvm.code, 0);
+
+    write_fxlc_expr(&fxlvm, expr, (struct fxlc_register) { FX_FXLC_REG_OUTPUT });
+    set_u32(&fxlvm.code, count_offset, fxlvm.instruction_count);
+
+    write_ctab(fx->ctx, &ctab);
+    put_u32(&cli, fxlvm.cli.count);
+    switch (fxlvm.cli.type)
+    {
+        case FXLVM_CLI_FLOAT:
+            bytecode_put_bytes(&cli, fxlvm.cli.entries, fxlvm.cli.count * sizeof(*fxlvm.cli.entries));
+            break;
+        case FXLVM_CLI_UINT:
+            for (size_t i = 0; i < fxlvm.cli.count; i++)
+                put_u32(&cli, fxlvm.cli.entries[i]);
+            break;
+        case FXLVM_CLI_NONE:
+            break;
+    }
+
+    if (ctab.size)
+        sections[section_count++] = (struct vkd3d_shader_dxbc_section_desc) {
+            .tag = TAG_CTAB,
+            .data = { .code = ctab.data, .size = ctab.size }
+        };
+
+    if (cli.size)
+        sections[section_count++] = (struct vkd3d_shader_dxbc_section_desc) {
+            .tag = TAG_CLI4,
+            .data = { .code = cli.data, .size = cli.size },
+        };
+
+    sections[section_count++] = (struct vkd3d_shader_dxbc_section_desc) {
+        .tag = TAG_FXLC,
+        .data = { .code = fxlvm.code.data, .size = fxlvm.code.size }
+    };
+
+    if (vkd3d_shader_serialize_dxbc(ARRAY_SIZE(sections), sections, &dxbc, NULL) == 0) {
+        offset = put_u32(&fx->unstructured, dxbc.size);
+        bytecode_put_bytes(&fx->unstructured, dxbc.code, dxbc.size);
+    }
+
+    free(ctab.data);
+    free(fxlvm.code.data);
+    free((void *)dxbc.code);
+
+    return offset;
+}
+
 static void write_fx_4_state_assignment(const struct hlsl_ir_var *var, struct hlsl_state_block_entry *entry,
         struct fx_write_context *fx)
 {
@@ -2588,6 +3068,12 @@ static void write_fx_4_state_assignment(const struct hlsl_ir_var *var, struct hl
 
             value_offset = write_fx_4_string(load->src.var->name, fx);
             assignment_type = FX_4_ASSIGNMENT_VARIABLE;
+            break;
+        }
+        case HLSL_IR_EXPR:
+        {
+            value_offset = write_fxlvm_expr(hlsl_ir_expr(value), fx);
+            assignment_type = FX_4_ASSIGNMENT_VALUE_EXPRESSION;
             break;
         }
         case HLSL_IR_INDEX:
@@ -5133,27 +5619,6 @@ static const char *get_fxlc_opcode_name(uint32_t opcode)
 
     return "<unrecognized>";
 }
-
-struct fx_4_ctab_entry
-{
-    uint32_t name;
-    uint16_t register_set;
-    uint16_t register_index;
-    uint16_t register_count;
-    uint16_t reserved;
-    uint32_t typeinfo;
-    uint32_t default_value;
-};
-
-struct fxlc_arg
-{
-    uint32_t index_count;
-    struct fxlc_register
-    {
-        uint32_t type;
-        uint32_t address;
-    } registers[/* .index_count + 1 */];
-};
 
 struct fxlvm_code
 {

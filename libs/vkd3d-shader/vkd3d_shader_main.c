@@ -559,8 +559,7 @@ size_t bytecode_reserve_bytes(struct vkd3d_bytecode_buffer *buffer, size_t size)
     return offset;
 }
 
-static void bytecode_set_bytes(struct vkd3d_bytecode_buffer *buffer, size_t offset,
-        const void *value, size_t size)
+void bytecode_set_bytes(struct vkd3d_bytecode_buffer *buffer, size_t offset, const void *value, size_t size)
 {
     if (buffer->status)
         return;
