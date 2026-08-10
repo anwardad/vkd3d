@@ -2812,10 +2812,44 @@ static bool replace_state_block_constant(struct hlsl_ctx *ctx, struct hlsl_ir_no
     struct replace_state_context *replace_context = context;
     struct hlsl_ir_stateblock_constant *state_constant;
     struct hlsl_ir_node *c;
-    unsigned int value;
+    struct hlsl_ir_expr *expr;
+    unsigned int i, value;
 
     if (!replace_context->values)
         return false;
+
+    if (instr->type == HLSL_IR_EXPR)
+    {
+        /* As constants are replaced, their type is changed to an uint.
+           Therefore all expressions need to be updated to match their result types according to their new operands. */
+        expr = hlsl_ir_expr(instr);
+
+        for (i = 0; i < HLSL_MAX_OPERANDS && expr->operands[i].node; ++i)
+        {
+            /* Just count operands. */
+        }
+
+        switch (i)
+        {
+            case 1:
+                c = hlsl_new_unary_expr(ctx, expr->op, expr->operands[0].node, &expr->node.loc);
+                break;
+            case 2:
+                c = hlsl_new_binary_expr(ctx, expr->op, expr->operands[0].node, expr->operands[1].node);
+                break;
+            case 3:
+                c = hlsl_new_ternary_expr(ctx, expr->op, expr->operands[0].node, expr->operands[1].node, expr->operands[2].node);
+                break;
+
+            default:
+                vkd3d_unreachable();
+        }
+
+        list_add_before(&expr->node.entry, &c->entry);
+        hlsl_replace_node(&expr->node, c);
+
+        return true;
+    }
 
     if (instr->type != HLSL_IR_STATEBLOCK_CONSTANT)
         return false;
