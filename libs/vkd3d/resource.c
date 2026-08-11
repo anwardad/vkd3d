@@ -3404,19 +3404,20 @@ void d3d12_desc_create_srv(struct d3d12_desc *descriptor,
                     FIXME("Unhandled min LOD clamp %.8e.\n", desc->u.Texture2D.ResourceMinLODClamp);
                 break;
             case D3D12_SRV_DIMENSION_TEXTURECUBE:
-                vkd3d_desc.view_type = VK_IMAGE_VIEW_TYPE_CUBE;
-                vkd3d_desc.miplevel_idx = desc->u.TextureCube.MostDetailedMip;
-                vkd3d_desc.miplevel_count = desc->u.TextureCube.MipLevels;
-                vkd3d_desc.layer_count = 6;
-                if (desc->u.TextureCube.ResourceMinLODClamp)
-                    FIXME("Unhandled min LOD clamp %.8e.\n", desc->u.TextureCube.ResourceMinLODClamp);
-                break;
             case D3D12_SRV_DIMENSION_TEXTURECUBEARRAY:
-                vkd3d_desc.view_type = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+                vkd3d_desc.view_type = VK_IMAGE_VIEW_TYPE_CUBE | VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
                 vkd3d_desc.miplevel_idx = desc->u.TextureCubeArray.MostDetailedMip;
                 vkd3d_desc.miplevel_count = desc->u.TextureCubeArray.MipLevels;
-                vkd3d_desc.layer_idx = desc->u.TextureCubeArray.First2DArrayFace;
-                vkd3d_desc.layer_count = desc->u.TextureCubeArray.NumCubes;
+                if (desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURECUBE)
+                {
+                    vkd3d_desc.layer_idx = 0;
+                    vkd3d_desc.layer_count = 1;
+                }
+                else
+                {
+                    vkd3d_desc.layer_idx = desc->u.TextureCubeArray.First2DArrayFace;
+                    vkd3d_desc.layer_count = desc->u.TextureCubeArray.NumCubes;
+                }
                 if (vkd3d_desc.layer_count != UINT_MAX)
                     vkd3d_desc.layer_count *= 6;
                 if (desc->u.TextureCubeArray.ResourceMinLODClamp)
