@@ -71,13 +71,18 @@ enum
     OPTION_ENTRY,
     OPTION_FRAGMENT_COORDINATE_ORIGIN,
     OPTION_ALLOW_HALF_GLOBALS,
+    OPTION_F16_DENORMAL_MODE,
+    OPTION_F32_DENORMAL_MODE,
+    OPTION_F64_DENORMAL_MODE,
     OPTION_INCLUDE_EMPTY_BUFFERS,
     OPTION_MATRIX_STORAGE_ORDER,
     OPTION_OUTPUT,
     OPTION_PRINT_SOURCE_TYPES,
+    OPTION_PRINT_SPIRV_EXTENSIONS,
     OPTION_PRINT_TARGET_TYPES,
     OPTION_PROFILE,
     OPTION_SEMANTIC_COMPAT_MAP,
+    OPTION_SPIRV_EXTENSION,
     OPTION_STRIP_DEBUG,
     OPTION_VERSION,
     OPTION_TEXT_FORMATTING,
@@ -224,6 +229,12 @@ static void print_usage(const char *program_name)
         "                        is only meaningful for fx_4_0 and fx_4_1 profiles.\n"
         "  --allow-half-globals  Allow half globals in shader model 1-5 target profiles,\n"
         "                        by handling them as floats.\n"
+        "  --f16-denormal-mode=<denormal_mode>\n"
+        "  --f32-denormal-mode=<denormal_mode>\n"
+        "  --f64-denormal-mode=<denormal_mode>\n"
+        "                        Override the denormal mode for floating-point types.\n"
+        "                        Valid values are 'any', 'preserve' and 'ftz' (flush to\n"
+        "                        zero).\n"
         "  --matrix-storage-order=<order>\n"
         "                        Specify the default matrix storage order. Valid values\n"
         "                        are 'column' (default) and 'row'.\n"
@@ -231,11 +242,18 @@ static void print_usage(const char *program_name)
         "                        output file is specified, output will be written to\n"
         "                        standard output.\n"
         "  --print-source-types  Display the supported source types and exit.\n"
+        "  --print-spirv-extensions\n"
+        "                        Display the known SPIR-V extensions and exit.\n"
         "  --print-target-types  Display the supported target types for the specified\n"
         "                        source type and exit.\n"
         "  -p, --profile=<name>  Specify the target shader profile for HLSL shaders.\n"
         "  --semantic-compat-map Map shader model 1-3 semantic names to shader model 4+\n"
         "                        system values when compiling HLSL sources.\n"
+        "  --spirv-extension=<extension>\n"
+        "                        Enable the specified extension when generating SPIR-V\n"
+        "                        code. Can be specified more than once to enable many\n"
+        "                        extensions. Use --print-spirv-extensions to list known\n"
+        "                        SPIR-V extensions.\n"
         "  --strip-debug         Strip debug information from the output.\n"
         "  -V, --version         Display version information and exit.\n"
         "  -x <type>             Specify the type of the source. Use --print-source-types\n"
@@ -262,12 +280,18 @@ struct options
     bool print_help;
     bool print_version;
     bool print_source_types;
+    bool print_spirv_extensions;
     bool print_target_types;
     uint32_t formatting;
     bool explicit_colour;
 
     struct vkd3d_shader_compile_option *compile_options;
     unsigned int compile_option_count;
+
+    enum vkd3d_shader_spirv_extension *spirv_extensions;
+    unsigned int spirv_extension_count;
+
+    bool uses_spirv_float_controls;
 };
 
 static void add_compile_option(struct options *options,
@@ -298,6 +322,89 @@ static void add_compile_option(struct options *options,
     o = &options->compile_options[options->compile_option_count++];
     o->name = name;
     o->value = value;
+}
+
+static void add_compile_option_weak(struct options *options,
+        enum vkd3d_shader_compile_option_name name, unsigned int value)
+{
+    struct vkd3d_shader_compile_option *o;
+    unsigned int i;
+    size_t size;
+
+    for (i = 0; i < options->compile_option_count; ++i)
+    {
+        o = &options->compile_options[i];
+
+        if (o->name == name)
+            return;
+    }
+
+    size = (options->compile_option_count + 1) * sizeof(*o);
+    if (!(options->compile_options = realloc(options->compile_options, size)))
+    {
+        fprintf(stderr, "Out of memory.\n");
+        return;
+    }
+
+    o = &options->compile_options[options->compile_option_count++];
+    o->name = name;
+    o->value = value;
+}
+
+static const struct
+{
+    const char *name;
+    enum vkd3d_shader_spirv_extension extension;
+}
+spirv_extensions[] =
+{
+    {"SPV_EXT_demote_to_helper_invocation",   VKD3D_SHADER_SPIRV_EXTENSION_EXT_DEMOTE_TO_HELPER_INVOCATION},
+    {"SPV_EXT_descriptor_indexing",           VKD3D_SHADER_SPIRV_EXTENSION_EXT_DESCRIPTOR_INDEXING},
+    {"SPV_EXT_shader_stencil_export",         VKD3D_SHADER_SPIRV_EXTENSION_EXT_STENCIL_EXPORT},
+    {"SPV_EXT_shader_viewport_index_layer",   VKD3D_SHADER_SPIRV_EXTENSION_EXT_VIEWPORT_INDEX_LAYER},
+    {"SPV_EXT_fragment_shader_interlock",     VKD3D_SHADER_SPIRV_EXTENSION_EXT_FRAGMENT_SHADER_INTERLOCK},
+    {"SPV_KHR_float_controls",                VKD3D_SHADER_SPIRV_EXTENSION_KHR_FLOAT_CONTROLS},
+};
+
+static void add_spirv_extension(struct options *options, const char *name)
+{
+    enum vkd3d_shader_spirv_extension extension;
+    unsigned int i;
+    size_t size;
+
+    for (i = 0; i < ARRAY_SIZE(spirv_extensions); ++i)
+    {
+        if (strcmp(name, spirv_extensions[i].name))
+            continue;
+
+        extension = spirv_extensions[i].extension;
+
+        break;
+    }
+
+    if (i == ARRAY_SIZE(spirv_extensions))
+    {
+        fprintf(stderr, "Unknown SPIR-V extension '%s'.\n", name);
+        return;
+    }
+
+    for (i = 0; i < options->spirv_extension_count; ++i)
+    {
+        if (options->spirv_extensions[i] == extension)
+            return;
+    }
+
+    size = (options->spirv_extension_count + 1) * sizeof(*options->spirv_extensions);
+    if (!(options->spirv_extensions = realloc(options->spirv_extensions, size)))
+    {
+        fprintf(stderr, "Out of memory.\n");
+        return;
+    }
+
+    options->spirv_extensions[options->spirv_extension_count++] = extension;
+
+    if (extension == VKD3D_SHADER_SPIRV_EXTENSION_KHR_FLOAT_CONTROLS)
+        options->uses_spirv_float_controls = true;
 }
 
 static bool parse_buffer_uav(enum vkd3d_shader_compile_option_buffer_uav *buffer_uav, const char *arg)
@@ -408,6 +515,29 @@ static bool parse_matrix_storage_order(enum vkd3d_shader_compile_option_pack_mat
     return false;
 }
 
+static bool parse_denormal_mode(enum vkd3d_shader_denormal_mode *denormal_mode, const char *arg)
+{
+    if (!strcmp(arg, "any"))
+    {
+        *denormal_mode = VKD3D_SHADER_DENORMAL_MODE_ANY;
+        return true;
+    }
+
+    if (!strcmp(arg, "preserve"))
+    {
+        *denormal_mode = VKD3D_SHADER_DENORMAL_MODE_PRESERVE;
+        return true;
+    }
+
+    if (!strcmp(arg, "ftz"))
+    {
+        *denormal_mode = VKD3D_SHADER_DENORMAL_MODE_FLUSH_TO_ZERO;
+        return true;
+    }
+
+    return false;
+}
+
 static const struct source_type_info *parse_source_type(const char *source)
 {
     unsigned int i;
@@ -486,6 +616,7 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
     enum vkd3d_shader_compile_option_pack_matrix_order pack_matrix_order;
     enum vkd3d_shader_compile_option_fragment_coordinate_origin origin;
     enum vkd3d_shader_compile_option_buffer_uav buffer_uav;
+    enum vkd3d_shader_denormal_mode denormal_mode;
     unsigned int compat_options = 0;
     int option;
 
@@ -499,12 +630,17 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
         {"entry",                      required_argument, NULL, OPTION_ENTRY},
         {"fragment-coordinate-origin", required_argument, NULL, OPTION_FRAGMENT_COORDINATE_ORIGIN},
         {"fx-include-empty-buffers",   no_argument,       NULL, OPTION_INCLUDE_EMPTY_BUFFERS},
+        {"f16-denormal-mode",          required_argument, NULL, OPTION_F16_DENORMAL_MODE},
+        {"f32-denormal-mode",          required_argument, NULL, OPTION_F32_DENORMAL_MODE},
+        {"f64-denormal-mode",          required_argument, NULL, OPTION_F64_DENORMAL_MODE},
         {"matrix-storage-order",       required_argument, NULL, OPTION_MATRIX_STORAGE_ORDER},
         {"output",                     required_argument, NULL, OPTION_OUTPUT},
         {"formatting",                 required_argument, NULL, OPTION_TEXT_FORMATTING},
         {"print-source-types",         no_argument,       NULL, OPTION_PRINT_SOURCE_TYPES},
+        {"print-spirv-extensions",     no_argument,       NULL, OPTION_PRINT_SPIRV_EXTENSIONS},
         {"print-target-types",         no_argument,       NULL, OPTION_PRINT_TARGET_TYPES},
         {"profile",                    required_argument, NULL, OPTION_PROFILE},
+        {"spirv-extension",            required_argument, NULL, OPTION_SPIRV_EXTENSION},
         {"strip-debug",                no_argument,       NULL, OPTION_STRIP_DEBUG},
         {"version",                    no_argument,       NULL, OPTION_VERSION},
         {"semantic-compat-map",        no_argument,       NULL, OPTION_SEMANTIC_COMPAT_MAP},
@@ -561,6 +697,33 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
                 add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_FRAGMENT_COORDINATE_ORIGIN, origin);
                 break;
 
+            case OPTION_F16_DENORMAL_MODE:
+                if (!parse_denormal_mode(&denormal_mode, optarg))
+                {
+                    fprintf(stderr, "Invalid f16 denormal mode '%s' specified.\n", optarg);
+                    return false;
+                }
+                add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F16, denormal_mode);
+                break;
+
+            case OPTION_F32_DENORMAL_MODE:
+                if (!parse_denormal_mode(&denormal_mode, optarg))
+                {
+                    fprintf(stderr, "Invalid f32 denormal mode '%s' specified.\n", optarg);
+                    return false;
+                }
+                add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F32, denormal_mode);
+                break;
+
+            case OPTION_F64_DENORMAL_MODE:
+                if (!parse_denormal_mode(&denormal_mode, optarg))
+                {
+                    fprintf(stderr, "Invalid f64 denormal mode '%s' specified.\n", optarg);
+                    return false;
+                }
+                add_compile_option(options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F64, denormal_mode);
+                break;
+
             case 'h':
             case OPTION_HELP:
                 options->print_help = true;
@@ -598,6 +761,10 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
                 options->print_source_types = true;
                 return true;
 
+            case OPTION_PRINT_SPIRV_EXTENSIONS:
+                options->print_spirv_extensions = true;
+                return true;
+
             case OPTION_PRINT_TARGET_TYPES:
                 options->print_target_types = true;
                 break;
@@ -612,6 +779,10 @@ static bool parse_command_line(int argc, char **argv, struct options *options)
 
             case OPTION_ALLOW_HALF_GLOBALS:
                 compat_options |= VKD3D_SHADER_COMPILE_OPTION_BACKCOMPAT_ALLOW_HALF_GLOBALS;
+                break;
+
+            case OPTION_SPIRV_EXTENSION:
+                add_spirv_extension(options, optarg);
                 break;
 
             case OPTION_STRIP_DEBUG:
@@ -663,6 +834,18 @@ static void print_source_types(void)
 
             fprintf(stdout, "  %-12s  %s", type->name, type->description);
         }
+    }
+}
+
+static void print_spirv_extensions(void)
+{
+    unsigned int i;
+
+    fputs("Known SPIR-V extensions:\n", stdout);
+
+    for (i = 0; i < ARRAY_SIZE(spirv_extensions); ++i)
+    {
+        fprintf(stdout, "  %s\n", spirv_extensions[i].name);
     }
 }
 
@@ -805,6 +988,13 @@ int main(int argc, char **argv)
         goto done;
     }
 
+    if (options.print_spirv_extensions)
+    {
+        print_spirv_extensions();
+        fail = 0;
+        goto done;
+    }
+
     if (options.print_target_types)
     {
         if (!options.source_type)
@@ -920,9 +1110,24 @@ int main(int argc, char **argv)
             || options.target_type->type == VKD3D_SHADER_TARGET_SPIRV_TEXT)
         add_compile_option(&options, VKD3D_SHADER_COMPILE_OPTION_FEATURE,
                 VKD3D_SHADER_COMPILE_OPTION_FEATURE_INT64 | VKD3D_SHADER_COMPILE_OPTION_FEATURE_FLOAT64);
-    add_compile_option(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F16, VKD3D_SHADER_DENORMAL_MODE_ANY);
-    add_compile_option(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F32, VKD3D_SHADER_DENORMAL_MODE_ANY);
-    add_compile_option(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F64, VKD3D_SHADER_DENORMAL_MODE_ANY);
+
+    switch (options.target_type->type)
+    {
+        case VKD3D_SHADER_TARGET_SPIRV_BINARY:
+        case VKD3D_SHADER_TARGET_SPIRV_TEXT:
+            if (options.uses_spirv_float_controls)
+                break;
+            /* falls through */
+
+        default:
+            add_compile_option_weak(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F16,
+                    VKD3D_SHADER_DENORMAL_MODE_ANY);
+            add_compile_option_weak(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F32,
+                    VKD3D_SHADER_DENORMAL_MODE_ANY);
+            add_compile_option_weak(&options, VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F64,
+                    VKD3D_SHADER_DENORMAL_MODE_ANY);
+            break;
+    }
 
     info.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO;
     info.next = &hlsl_source_info;
@@ -941,6 +1146,8 @@ int main(int argc, char **argv)
     spirv_target_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO;
     spirv_target_info.entry_point = options.entry_point;
     spirv_target_info.environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_VULKAN_1_0;
+    spirv_target_info.extensions = options.spirv_extensions;
+    spirv_target_info.extension_count = options.spirv_extension_count;
 
     if (options.preprocess_only)
         ret = vkd3d_shader_preprocess(&info, &output_code, &messages);
