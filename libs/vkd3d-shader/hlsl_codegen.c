@@ -2239,13 +2239,13 @@ static void instr_use_cleanup(struct rb_tree *tree)
  * (@5) before being read (@6).
  */
 
-struct dse_stores_array
+struct stores_array
 {
     struct hlsl_ir_store **elements;
     size_t count, capacity;
 };
 
-static void dse_stores_array_add(struct hlsl_ctx *ctx, struct dse_stores_array *array, struct hlsl_ir_store *store)
+static void stores_array_add(struct hlsl_ctx *ctx, struct stores_array *array, struct hlsl_ir_store *store)
 {
     if (!hlsl_array_reserve(ctx, (void **)&array->elements,
             &array->capacity, array->count + 1, sizeof(*array->elements)))
@@ -2253,17 +2253,17 @@ static void dse_stores_array_add(struct hlsl_ctx *ctx, struct dse_stores_array *
     array->elements[array->count++] = store;
 }
 
-static void dse_stores_array_cleanup(struct dse_stores_array *array)
+static void stores_array_cleanup(struct stores_array *array)
 {
     vkd3d_free(array->elements);
 }
 
-static struct hlsl_ir_store *dse_stores_array_find(struct dse_stores_array *array, struct hlsl_ir_store *store)
+static struct hlsl_ir_store *stores_array_find(struct stores_array *array, struct hlsl_ir_store *store)
 {
     return bsearch(&store, array->elements, array->count, sizeof(*array->elements), vkd3d_ptrptr_compare);
 }
 
-static void dse_stores_array_sort(struct dse_stores_array *array)
+static void stores_array_sort(struct stores_array *array)
 {
     if (array->elements)
         qsort(array->elements, array->count, sizeof(*array->elements), vkd3d_ptrptr_compare);
@@ -2275,13 +2275,13 @@ struct dse_var_def
     struct hlsl_ir_var *var;
     /* For each component, the stores that could be responsible for its
      * current value. */
-    struct dse_stores_array possible_stores[];
+    struct stores_array possible_stores[];
 };
 
 static void dse_var_def_record_store(struct hlsl_ctx *ctx, struct dse_var_def *var_def,
         unsigned int component, uint32_t writemask, struct hlsl_ir_store *store, bool flush_others)
 {
-    struct dse_stores_array *stores;
+    struct stores_array *stores;
     unsigned int i;
 
     for (i = 0; i < 4; ++i)
@@ -2292,7 +2292,7 @@ static void dse_var_def_record_store(struct hlsl_ctx *ctx, struct dse_var_def *v
         stores = &var_def->possible_stores[component + i];
         if (flush_others)
             stores->count = 0;
-        dse_stores_array_add(ctx, stores, store);
+        stores_array_add(ctx, stores, store);
     }
 }
 
@@ -2311,7 +2311,7 @@ static void dse_var_def_entry_destroy(struct rb_entry *entry, void *context)
     component_count = hlsl_type_component_count(var_def->var->data_type);
     for (i = 0; i < component_count; ++i)
     {
-        dse_stores_array_cleanup(&var_def->possible_stores[i]);
+        stores_array_cleanup(&var_def->possible_stores[i]);
     }
     vkd3d_free(var_def);
 }
@@ -2374,11 +2374,11 @@ static void dse_var_def_entry_copy_over(struct rb_entry *entry, void *context)
 
     for (i = 0; i < component_count; ++i)
     {
-        struct dse_stores_array *array = &var_def->possible_stores[i];
+        struct stores_array *array = &var_def->possible_stores[i];
 
         for (j = 0; j < array->count; ++j)
         {
-            dse_stores_array_add(ctx, &dst_var_def->possible_stores[i], array->elements[j]);
+            stores_array_add(ctx, &dst_var_def->possible_stores[i], array->elements[j]);
         }
     }
 }
@@ -2437,18 +2437,18 @@ struct dse_state
     unsigned int breakable_scopes;
 
     /* Stores marked as read anywhere in the program. */
-    struct dse_stores_array stores;
+    struct stores_array stores;
 
     struct rb_tree instrs_use_info;
 };
 
 static void dse_mark_store_as_read(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_ir_store *store)
 {
-    dse_stores_array_add(ctx, &state->stores, store);
+    stores_array_add(ctx, &state->stores, store);
 }
 
 static void dse_stores_array_mark_all(struct hlsl_ctx *ctx,
-        struct dse_stores_array *array, struct dse_state *state)
+        struct stores_array *array, struct dse_state *state)
 {
     for (unsigned int i = 0; i < array->count; ++i)
     {
@@ -2471,7 +2471,7 @@ static bool dse_state_init(struct hlsl_ctx *ctx, struct dse_state *state, struct
 static void dse_state_cleanup(struct dse_state *state)
 {
     instr_use_cleanup(&state->instrs_use_info);
-    dse_stores_array_cleanup(&state->stores);
+    stores_array_cleanup(&state->stores);
     dse_scope_stack_cleanup(&state->scopes);
 }
 
@@ -2685,7 +2685,7 @@ static bool dse_remove_dead_stores(struct hlsl_ctx *ctx, struct hlsl_ir_node *in
         return false;
     store = hlsl_ir_store(instr);
 
-    if (dse_stores_array_find(&state->stores, store))
+    if (stores_array_find(&state->stores, store))
         return false;
 
     list_remove(&instr->entry);
@@ -2705,7 +2705,7 @@ static bool dse_execute(struct hlsl_ctx *ctx, struct hlsl_block *block)
         return false;
     dse_process_block(ctx, &state, block);
 
-    dse_stores_array_sort(&state.stores);
+    stores_array_sort(&state.stores);
     progress = hlsl_transform_ir(ctx, dse_remove_dead_stores, block, &state);
 
     dse_state_cleanup(&state);
