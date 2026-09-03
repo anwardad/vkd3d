@@ -2156,41 +2156,46 @@ static unsigned int index_instructions(struct hlsl_block *block, unsigned int in
     return index;
 }
 
-struct instr_use_info_entry
+struct downstreaminfo_entry
 {
     struct rb_entry entry;
     struct hlsl_ir_node *instr;
     unsigned int swizzle_users_count;
 };
 
-static int instr_use_info_entry_compare(const void *key, const struct rb_entry *entry)
+static int downstreaminfo_entry_compare(const void *key, const struct rb_entry *entry)
 {
-    struct instr_use_info_entry *info = RB_ENTRY_VALUE(entry, struct instr_use_info_entry, entry);
+    struct downstreaminfo_entry *info = RB_ENTRY_VALUE(entry, struct downstreaminfo_entry, entry);
 
     return vkd3d_ptr_compare(key, info->instr);
 }
 
-static void instr_use_info_entry_destroy(struct rb_entry *entry, void *context)
+static void downstreaminfo_entry_destroy(struct rb_entry *entry, void *context)
 {
-    struct instr_use_info_entry *info = RB_ENTRY_VALUE(entry, struct instr_use_info_entry, entry);
+    struct downstreaminfo_entry *info = RB_ENTRY_VALUE(entry, struct downstreaminfo_entry, entry);
 
     free(info);
 }
 
-static struct instr_use_info_entry *instr_use_info_get(struct rb_tree *tree, struct hlsl_ir_node *instr)
+struct downstreaminfo_state
+{
+    struct rb_tree instr_info;
+};
+
+static struct downstreaminfo_entry *downstreaminfo_get(struct downstreaminfo_state *state, struct hlsl_ir_node *instr)
 {
     struct rb_entry *entry;
 
-    if (!(entry = rb_get(tree, instr)))
+    if (!(entry = rb_get(&state->instr_info, instr)))
         return NULL;
-    return RB_ENTRY_VALUE(entry, struct instr_use_info_entry, entry);
+    return RB_ENTRY_VALUE(entry, struct downstreaminfo_entry, entry);
 }
 
-static bool instr_use_info_visit(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+static bool downstreaminfo_visit(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
 {
-    struct instr_use_info_entry *info;
+    struct downstreaminfo_state *state = context;
+    struct downstreaminfo_entry *info;
     struct hlsl_ir_swizzle *swizzle;
-    struct rb_tree *tree = context;
     int res;
 
     if (instr->type == HLSL_IR_LOAD)
@@ -2199,29 +2204,29 @@ static bool instr_use_info_visit(struct hlsl_ctx *ctx, struct hlsl_ir_node *inst
             return false;
         info->instr = instr;
         info->swizzle_users_count = 0;
-        res = rb_put(tree, instr, &info->entry);
+        res = rb_put(&state->instr_info, instr, &info->entry);
         VKD3D_ASSERT(!res);
     }
 
     if (instr->type == HLSL_IR_SWIZZLE)
     {
         swizzle = hlsl_ir_swizzle(instr);
-        if (!(info = instr_use_info_get(tree, swizzle->val.node)))
+        if (!(info = downstreaminfo_get(state, swizzle->val.node)))
             return false;
         ++info->swizzle_users_count;
     }
     return false;
 }
 
-static void instr_use_info_init(struct hlsl_ctx *ctx, struct rb_tree *tree, struct hlsl_block *block)
+static void downstreaminfo_init(struct hlsl_ctx *ctx, struct downstreaminfo_state *state, struct hlsl_block *block)
 {
-    rb_init(tree, instr_use_info_entry_compare);
-    hlsl_transform_ir(ctx, instr_use_info_visit, block, tree);
+    rb_init(&state->instr_info, downstreaminfo_entry_compare);
+    hlsl_transform_ir(ctx, downstreaminfo_visit, block, state);
 }
 
-static void instr_use_cleanup(struct rb_tree *tree)
+static void downstreaminfo_cleanup(struct downstreaminfo_state *state)
 {
-    rb_destroy(tree, instr_use_info_entry_destroy, NULL);
+    rb_destroy(&state->instr_info, downstreaminfo_entry_destroy, NULL);
 }
 
 struct stores_array
@@ -2438,7 +2443,7 @@ struct dse_state
     /* Stores marked as read anywhere in the program. */
     struct stores_array stores;
 
-    struct rb_tree instrs_use_info;
+    struct downstreaminfo_state downstream_info;
 };
 
 static void dse_mark_store_as_read(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_ir_store *store)
@@ -2462,14 +2467,14 @@ static bool dse_state_init(struct hlsl_ctx *ctx, struct dse_state *state, struct
     memset(state, 0, sizeof(*state));
     if (!upstreaminfo_scope_stack_push(ctx, &state->scopes))
         return false;
-    instr_use_info_init(ctx, &state->instrs_use_info, block);
+    downstreaminfo_init(ctx, &state->downstream_info, block);
 
     return true;
 }
 
 static void dse_state_cleanup(struct dse_state *state)
 {
-    instr_use_cleanup(&state->instrs_use_info);
+    downstreaminfo_cleanup(&state->downstream_info);
     stores_array_cleanup(&state->stores);
     upstreaminfo_scope_stack_cleanup(&state->scopes);
 }
@@ -2532,12 +2537,12 @@ static void dse_transform_store(struct hlsl_ctx *ctx, struct dse_state *state, s
 static void dse_transform_load(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_ir_load *load)
 {
     struct hlsl_ir_var *var = load->src.var;
-    struct instr_use_info_entry *use_info;
+    struct downstreaminfo_entry *use_info;
     unsigned int start, count, i;
 
     if (hlsl_component_index_range_from_deref(ctx, &load->src, &start, &count))
     {
-        use_info = instr_use_info_get(&state->instrs_use_info, &load->node);
+        use_info = downstreaminfo_get(&state->downstream_info, &load->node);
         VKD3D_ASSERT(use_info);
 
         /* If all the load users are swizzles, we narrow down the components
