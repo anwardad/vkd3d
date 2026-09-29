@@ -1698,16 +1698,18 @@ static struct hlsl_ir_node *lower_index_load(struct hlsl_ctx *ctx, struct hlsl_i
     if (hlsl_index_is_noncontiguous(index))
     {
         struct hlsl_ir_node *mat = index->val.node;
-        struct hlsl_deref row_deref;
+        struct hlsl_deref vec_deref;
+        struct hlsl_ir_var *vec;
+        bool is_row_major;
         unsigned int i;
 
-        VKD3D_ASSERT(!hlsl_type_is_row_major(mat->data_type));
+        is_row_major = hlsl_type_is_row_major(mat->data_type);
 
-        if (!(var = hlsl_new_synthetic_var(ctx, "row", instr->data_type, &instr->loc)))
+        if (!(vec = hlsl_new_synthetic_var(ctx, is_row_major ? "col" : "row", instr->data_type, &instr->loc)))
             return NULL;
-        hlsl_deref_init_simple(&row_deref, var);
+        hlsl_deref_init_simple(&vec_deref, vec);
 
-        for (i = 0; i < mat->data_type->e.numeric.dimx; ++i)
+        for (i = 0; i < hlsl_type_major_size(mat->data_type); ++i)
         {
             struct hlsl_ir_node *c, *load;
             struct hlsl_deref child;
@@ -1716,11 +1718,11 @@ static struct hlsl_ir_node *lower_index_load(struct hlsl_ctx *ctx, struct hlsl_i
             if (!hlsl_deref_init_child(&child, deref, c, ctx))
                 return NULL;
             load = hlsl_block_add_load_index(ctx, block, &child, index->idx.node, &instr->loc);
-            hlsl_block_add_store_index(ctx, block, &row_deref, c, load, 0, &instr->loc);
+            hlsl_block_add_store_index(ctx, block, &vec_deref, c, load, 0, &instr->loc);
             hlsl_deref_cleanup(&child);
         }
 
-        return hlsl_block_add_simple_load(ctx, block, var, &instr->loc);
+        return hlsl_block_add_simple_load(ctx, block, vec, &instr->loc);
     }
 
     return hlsl_block_add_load_index(ctx, block, deref, index->idx.node, &instr->loc);
