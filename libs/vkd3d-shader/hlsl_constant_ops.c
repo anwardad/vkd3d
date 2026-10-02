@@ -1543,6 +1543,11 @@ struct hlsl_ir_node *hlsl_fold_constant_exprs(struct hlsl_ctx *ctx,
             success = fold_neg(ctx, &res, instr->data_type, arg1);
             break;
 
+        case HLSL_OP1_ISUNIFORM:
+            /* The result is false since the argument could be resolved into a constant. */
+            success = true;
+            break;
+
         case HLSL_OP1_LOGIC_NOT:
             success = fold_not(ctx, &res, instr->data_type, arg1);
             break;
@@ -1643,6 +1648,10 @@ struct hlsl_ir_node *hlsl_fold_constant_exprs(struct hlsl_ctx *ctx,
 
         case HLSL_OP3_DP2ADD:
             success = fold_dp2add(ctx, &res, instr->data_type, arg1, arg2, arg3);
+            break;
+
+        case HLSL_OP3_FRAIL_DOT:
+            success = false;
             break;
 
         case HLSL_OP3_MAD:

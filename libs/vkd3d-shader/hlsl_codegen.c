@@ -4040,15 +4040,30 @@ static bool is_same_vectorizable_expr(struct hlsl_ctx *ctx, struct hlsl_ir_expr 
     return true;
 }
 
+static bool is_op_elementwise(enum hlsl_ir_expr_op op)
+{
+    switch (op)
+    {
+        case HLSL_OP1_COS_REDUCED:
+        case HLSL_OP1_ISUNIFORM:
+        case HLSL_OP1_SIN_REDUCED:
+        case HLSL_OP2_DOT:
+        case HLSL_OP3_DP2ADD:
+        case HLSL_OP3_FRAIL_DOT:
+            return false;
+
+        default:
+            return true;
+    }
+}
+
 static void record_vectorizable_expr(struct hlsl_ctx *ctx, struct hlsl_block *block,
         struct hlsl_ir_expr *expr, struct vectorize_exprs_state *state)
 {
     if (expr->node.data_type->class > HLSL_CLASS_VECTOR)
         return;
 
-    /* These are the only current ops that are not per-component. */
-    if (expr->op == HLSL_OP1_COS_REDUCED || expr->op == HLSL_OP1_SIN_REDUCED
-            || expr->op == HLSL_OP2_DOT || expr->op == HLSL_OP3_DP2ADD)
+    if (!is_op_elementwise(expr->op))
         return;
 
     for (size_t i = 0; i < state->count; ++i)
@@ -7537,6 +7552,82 @@ static void compute_liveness(struct hlsl_ctx *ctx, struct hlsl_block *body)
     compute_liveness_recurse(body, 0, 0);
 }
 
+static struct hlsl_ir_node *lower_isuniform_checks(struct hlsl_ctx *ctx,
+        struct hlsl_ir_node *instr, struct hlsl_block *block)
+{
+    struct hlsl_ir_expr *expr;
+    struct hlsl_ir_node *arg;
+    struct hlsl_ir_var *var;
+    bool value = false;
+
+    if (instr->type != HLSL_IR_EXPR)
+        return NULL;
+    expr = hlsl_ir_expr(instr);
+
+    if (expr->op != HLSL_OP1_ISUNIFORM)
+        return NULL;
+    arg = expr->operands[0].node;
+
+    if (arg->type == HLSL_IR_LOAD)
+    {
+        var = hlsl_ir_load(arg)->src.var;
+        value = var->is_uniform || var->is_input_semantic;
+    }
+
+    return hlsl_block_add_bool_constant(ctx, block, value, &instr->loc);
+}
+
+static struct hlsl_ir_node *lower_frail_dots(struct hlsl_ctx *ctx,
+        struct hlsl_ir_node *instr, struct hlsl_block *block)
+{
+    struct hlsl_ir_node *operands[HLSL_MAX_OPERANDS] = {0};
+    struct hlsl_ir_node *arg1, *arg2, *cond;
+    struct hlsl_ir_expr *expr;
+
+    if (instr->type != HLSL_IR_EXPR)
+        return NULL;
+    expr = hlsl_ir_expr(instr);
+
+    if (expr->op != HLSL_OP3_FRAIL_DOT)
+        return NULL;
+    arg1 = expr->operands[0].node;
+    arg2 = expr->operands[1].node;
+    cond = expr->operands[2].node;
+
+    VKD3D_ASSERT(cond->type == HLSL_IR_CONSTANT);
+    VKD3D_ASSERT(cond->data_type->class == HLSL_CLASS_SCALAR);
+    VKD3D_ASSERT(cond->data_type->e.numeric.type == HLSL_TYPE_BOOL);
+
+    if (!hlsl_ir_constant(cond)->value.u[0].u)
+    {
+        operands[0] = arg1;
+        operands[1] = arg2;
+
+        return hlsl_block_add_expr(ctx, block, HLSL_OP2_DOT, operands,
+                instr->data_type, &instr->loc);
+    }
+    else
+    {
+        size_t dimx = arg1->data_type->e.numeric.dimx;
+        struct hlsl_ir_node *add = NULL, *mul;
+        struct hlsl_ir_node *swizzle1, *swizzle2;
+        unsigned int swizzle;
+
+        for (size_t i = 0; i < dimx; ++i)
+        {
+            swizzle = hlsl_swizzle_from_writemask(1u << i);
+            swizzle1 = hlsl_block_add_swizzle(ctx, block, swizzle, 1, arg1, &instr->loc);
+            swizzle2 = hlsl_block_add_swizzle(ctx, block, swizzle, 1, arg2, &instr->loc);
+            mul = hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_MUL, swizzle1, swizzle2);
+            if (!add)
+                add = mul;
+            else
+                add = hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_ADD, add, mul);
+        }
+        return add;
+    }
+}
+
 static struct hlsl_ir_node *fold_mads(struct hlsl_ctx *ctx,
         struct hlsl_ir_node *instr, struct hlsl_block *block)
 {
@@ -10377,6 +10468,26 @@ static enum vsir_data_type vsir_data_type_from_hlsl_type(struct hlsl_ctx *ctx, c
     }
 
     return VSIR_DATA_UNUSED;
+}
+
+static bool hlsl_run_vectorization(struct hlsl_ctx *ctx, struct hlsl_block *body)
+{
+    bool any_progress = false;
+    bool progress;
+
+    do
+    {
+        progress = vectorize_exprs(ctx, body);
+        compute_liveness(ctx, body);
+        progress |= hlsl_transform_ir(ctx, dce, body, NULL);
+        progress |= replace_ir(ctx, fold_swizzle_chains, body);
+        progress |= replace_ir(ctx, fold_trivial_swizzles, body);
+        progress |= vectorize_stores(ctx, body);
+
+        any_progress |= progress;
+    } while (progress);
+
+    return any_progress;
 }
 
 static enum vsir_data_type vsir_data_type_from_hlsl_instruction(struct hlsl_ctx *ctx,
@@ -16735,7 +16846,6 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct vsir_program *pr
     uint32_t output_reg_count;
     struct hlsl_ir_var *var;
     unsigned int i;
-    bool progress;
 
     ctx->is_patch_constant_func = entry_func == ctx->patch_constant_func;
 
@@ -16965,15 +17075,15 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct vsir_program *pr
 
     hlsl_transform_ir(ctx, validate_dereferences, body, NULL);
 
-    do
-    {
-        progress = vectorize_exprs(ctx, body);
-        compute_liveness(ctx, body);
-        progress |= hlsl_transform_ir(ctx, dce, body, NULL);
-        progress |= replace_ir(ctx, fold_swizzle_chains, body);
-        progress |= replace_ir(ctx, fold_trivial_swizzles, body);
-        progress |= vectorize_stores(ctx, body);
-    } while (progress);
+    hlsl_run_vectorization(ctx, body);
+
+    hlsl_run_folding_passes(ctx, body);
+    replace_ir(ctx, lower_isuniform_checks, body);
+    hlsl_run_folding_passes(ctx, body);
+    replace_ir(ctx, lower_frail_dots, body);
+    hlsl_run_folding_passes(ctx, body);
+
+    hlsl_run_vectorization(ctx, body);
 
     hlsl_transform_ir(ctx, track_object_components_sampler_dim, body, NULL);
 

@@ -788,6 +788,7 @@ enum hlsl_ir_expr_op
     HLSL_OP1_MIPS,
     HLSL_OP1_NOISE,
     HLSL_OP1_NEG,
+    HLSL_OP1_ISUNIFORM,      /* Lowered to TRUE or FALSE after copy-propagation. */
     HLSL_OP1_RCP,
     HLSL_OP1_REINTERPRET,
     HLSL_OP1_ROUND,
@@ -827,6 +828,11 @@ enum hlsl_ir_expr_op
     HLSL_OP3_CMP,
     HLSL_OP3_TERNARY,
     HLSL_OP3_MAD,
+    /* FRAIL_DOT(a, b, c) is lowered to 'DOT(a, b)' if 'c' is FALSE, or split
+     * into scalar operations if 'c' is TRUE. The latter is done because in
+     * some mul() cases that involve matrices it is more efficient to perform
+     * MUL/MAD/ADD operations instead, which appear after vectorization. */
+    HLSL_OP3_FRAIL_DOT,
 };
 
 #define HLSL_MAX_OPERANDS 3

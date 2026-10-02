@@ -4058,6 +4058,7 @@ const char *debug_hlsl_expr_op(enum hlsl_ir_expr_op op)
         [HLSL_OP1_LOGIC_NOT]    = "!",
         [HLSL_OP1_MIPS]         = "mips",
         [HLSL_OP1_NEG]          = "-",
+        [HLSL_OP1_ISUNIFORM]    = "isuniform",
         [HLSL_OP1_NOISE]        = "noise",
         [HLSL_OP1_RCP]          = "rcp",
         [HLSL_OP1_REINTERPRET]  = "reinterpret",
@@ -4093,6 +4094,7 @@ const char *debug_hlsl_expr_op(enum hlsl_ir_expr_op op)
         [HLSL_OP3_DP2ADD]      = "dp2add",
         [HLSL_OP3_TERNARY]     = "ternary",
         [HLSL_OP3_MAD]         = "mad",
+        [HLSL_OP3_FRAIL_DOT]   = "frail_dot",
     };
 
     return op_names[op];
