@@ -3048,10 +3048,24 @@ static void copy_propagation_set_value(struct hlsl_ctx *ctx, struct copy_propaga
         {
             struct copy_propagation_component_trace *trace = &var_def->traces[comp + i];
 
-            TRACE_(copyprop)("Variable %s[%u] is written by instruction %p%s.\n",
-                    var_def->var->name, comp + i, instr, debug_hlsl_writemask(1u << i));
+            if (instr->type == HLSL_IR_SWIZZLE)
+            {
+                struct hlsl_ir_node *val = hlsl_ir_swizzle(instr)->val.node;
+                unsigned int swizzle_comp;
 
-            copy_propagation_trace_record_value(ctx, trace, instr, j++, time);
+                swizzle_comp = hlsl_swizzle_get_component(hlsl_ir_swizzle(instr)->u.vector, j);
+
+                TRACE_(copyprop)("Variable %s[%u] is written by instruction %p%s.\n",
+                        var_def->var->name, comp + i, val, debug_hlsl_writemask(1u << swizzle_comp));
+                copy_propagation_trace_record_value(ctx, trace, val, swizzle_comp, time);
+            }
+            else
+            {
+                TRACE_(copyprop)("Variable %s[%u] is written by instruction %p%s.\n",
+                        var_def->var->name, comp + i, instr, debug_hlsl_writemask(1u << j));
+                copy_propagation_trace_record_value(ctx, trace, instr, j, time);
+            }
+            ++j;
         }
     }
 }
