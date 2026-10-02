@@ -3056,6 +3056,9 @@ static void copy_propagation_set_value(struct hlsl_ctx *ctx, struct copy_propaga
     }
 }
 
+static bool nodes_are_equivalent(struct hlsl_ctx *ctx,
+        const struct hlsl_ir_node *c1, const struct hlsl_ir_node *c2);
+
 static bool copy_propagation_replace_with_single_instr(struct hlsl_ctx *ctx,
         const struct copy_propagation_state *state, const struct hlsl_ir_load *load,
         uint32_t swizzle, struct hlsl_ir_node *instr)
@@ -3083,7 +3086,7 @@ static bool copy_propagation_replace_with_single_instr(struct hlsl_ctx *ctx,
         {
             new_instr = value->node;
         }
-        else if (new_instr != value->node)
+        else if (!nodes_are_equivalent(ctx, new_instr, value->node))
         {
             TRACE_(copyprop)("No single source for propagating load from %s[%u-%u]%s\n",
                     var->name, start, start + count, debug_hlsl_swizzle(swizzle, instr_component_count));
@@ -3908,9 +3911,6 @@ struct vectorize_exprs_state
     } *groups;
     size_t count, capacity;
 };
-
-static bool nodes_are_equivalent(struct hlsl_ctx *ctx,
-        const struct hlsl_ir_node *c1, const struct hlsl_ir_node *c2);
 
 static bool derefs_are_same_vector(struct hlsl_ctx *ctx, const struct hlsl_deref *a, const struct hlsl_deref *b)
 {
