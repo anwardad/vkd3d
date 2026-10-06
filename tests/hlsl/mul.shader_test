@@ -1001,3 +1001,94 @@ write cbv-0 (16) f32(3e-3, 4e-3, 5e-3, 0)
 write cbv-0 (20) f32(3e3, 4e3, 5e-3, 0)
 draw quad
 todo(radv & mesa>=26 & sm<4) probe (0, 0) f32(0, 0, 0, 0)
+
+% In the end it seems that if the first arg is made of non-temp columns OR the
+% the second arg is made of non-temp rows, mul/mad/add instructions are emitted
+% and otherwise, dp2add/dp3/dp4 instructions are emitted.
+%
+% These properties of "made of non-temp columns" or "made of non-temp rows" are
+% not type modifiers, since we have to inspect them after copy-prop, so they
+% propagate across function arguments.
+%
+% Also, to this end, if the first argument is a vector, it is taken as a row,
+% and if the second argument is a vector, it is taken as a column, so they
+% don't help the conditions for the mul/mad/add case.
+%
+%  mul(cols, cols) -> MAD ops
+%  mul(cols, rows) -> MAD ops
+%  mul(rows, cols) -> DOT ops
+%  mul(rows, rows) -> MAD ops
+%
+%  mul(cols, temp) -> MAD ops
+%  mul(rows, temp) -> DOT ops
+%  mul(temp, cols) -> DOT ops
+%  mul(temp, rows) -> MAD ops
+%
+%  mul(temp, temp) -> DOT ops
+%
+
+% Test that using temp matrices results in DOT instructions.
+[pixel shader]
+float4x4 b;
+float4 aa, a;
+float one;
+
+float4 main() : sv_target
+{
+    float4x4 bp = b * one; // Multiplication by one ensures bp is stored into a temp.
+    float4 res = mul(bp, aa);
+    float4 b0 = b[0];
+    float4 b1 = b[1];
+    float4 b2 = b[2];
+    float4 b3 = b[3];
+    float4 dp4mul;
+
+    dp4mul.x = dot(b0, a);
+    dp4mul.y = dot(b1, a);
+    dp4mul.z = dot(b2, a);
+    dp4mul.w = dot(b3, a);
+    return res - dp4mul;
+}
+[test]
+write cbv-0 (0) f32(0.1, 0.2, 0.3, 0.4)
+write cbv-0 (4) f32(0.5, 0.6, 0.7, 0.8)
+write cbv-0 (8) f32(0.9, 1.0, 1.1, 1.2)
+write cbv-0 (12) f32(1.3, 1.4, 1.5, 1.6)
+write cbv-0 (16) f32(1.7, 1.8, 1.9, 2.0)
+write cbv-0 (20) f32(1.7, 1.8, 1.9, 2.0)
+write cbv-0 (24) f32(1.0, 1.0, 1.0, 1.0)
+draw quad
+todo(radv & sm<4 | opengl) probe (0, 0) f32(0, 0, 0, 0)
+
+
+[pixel shader]
+row_major float4x4 b;
+float4 aa, a;
+float one;
+
+float4 main() : sv_target
+{
+    row_major float4x4 bp = b * one; // Multiplication by one ensures bp is stored into a temp.
+    float4 res = mul(aa, bp);
+    float4 b0 = float4(b._m00, b._m10, b._m20, b._m30);
+    float4 b1 = float4(b._m01, b._m11, b._m21, b._m31);
+    float4 b2 = float4(b._m02, b._m12, b._m22, b._m32);
+    float4 b3 = float4(b._m03, b._m13, b._m23, b._m33);
+    float4 dp4mul;
+
+    dp4mul.x = dot(a, b0);
+    dp4mul.y = dot(a, b1);
+    dp4mul.z = dot(a, b2);
+    dp4mul.w = dot(a, b3);
+    return res - dp4mul;
+}
+[test]
+write cbv-0 (0) f32(0.1, 0.2, 0.3, 0.4)
+write cbv-0 (4) f32(0.5, 0.6, 0.7, 0.8)
+write cbv-0 (8) f32(0.9, 1.0, 1.1, 1.2)
+write cbv-0 (12) f32(1.3, 1.4, 1.5, 1.6)
+write cbv-0 (16) f32(1.7, 1.8, 1.9, 2.0)
+write cbv-0 (20) f32(1.7, 1.8, 1.9, 2.0)
+write cbv-0 (24) f32(1.0, 1.0, 1.0, 1.0)
+draw quad
+todo(radv & sm<4 | opengl) probe (0, 0) f32(0, 0, 0, 0)
