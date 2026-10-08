@@ -4059,15 +4059,29 @@ static bool is_same_vectorizable_expr(struct hlsl_ctx *ctx, struct hlsl_ir_expr 
     return true;
 }
 
+static bool is_op_elementwise(enum hlsl_ir_expr_op op)
+{
+    switch (op)
+    {
+        /* These are the only current ops that are not per-component. */
+        case HLSL_OP1_COS_REDUCED:
+        case HLSL_OP1_SIN_REDUCED:
+        case HLSL_OP2_DOT:
+        case HLSL_OP3_DP2ADD:
+            return false;
+
+        default:
+            return true;
+    }
+}
+
 static void record_vectorizable_expr(struct hlsl_ctx *ctx, struct hlsl_block *block,
         struct hlsl_ir_expr *expr, struct vectorize_exprs_state *state)
 {
     if (expr->node.data_type->class > HLSL_CLASS_VECTOR)
         return;
 
-    /* These are the only current ops that are not per-component. */
-    if (expr->op == HLSL_OP1_COS_REDUCED || expr->op == HLSL_OP1_SIN_REDUCED
-            || expr->op == HLSL_OP2_DOT || expr->op == HLSL_OP3_DP2ADD)
+    if (!is_op_elementwise(expr->op))
         return;
 
     for (size_t i = 0; i < state->count; ++i)
@@ -4249,26 +4263,26 @@ out:
     return progress;
 }
 
-/* Turn swizzles of a MUL operation, such as:
+/* Turn swizzles of an elementwise operation, such as:
  *
  * @3: @1.osw1         , osw1 being an optional swizzle
  * @4: @2.osw2         , osw2 being an optional swizzle
- * @5: mul @3 @4
+ * @5: OP @3 @4
  * @6: @5.sw3          , where sw3 is any swizzle.
  *
  * where @6 is the only user of @5, into:
  *
  * @6_1: @1.osw1.sw3     , where .osw1.sw3 is the combination of swizzle osw1 and sw3
  * @6_2: @2.osw2.sw3     , where .osw2.sw3 is the combination of swizzle osw2 and sw3
- * @6_3: mul @5_1 @5_2
+ * @6_3: OP @5_1 @5_2
  *
- * TODO: generalize to other elementwise binary operations.
+ * Similarly for unary or ternary elementwise operations.
  */
 static struct hlsl_ir_node *raise_elementwise_op_swizzles(struct hlsl_ctx *ctx,
         struct hlsl_ir_node *instr, struct hlsl_block *block)
 {
+    struct hlsl_ir_node *combined_swizzles[HLSL_MAX_OPERANDS] = {0};
     struct hlsl_ir_swizzle *swizzle, *operand_swizzle;
-    struct hlsl_ir_node *combined_swizzles[2];
     struct hlsl_ir_expr *expr;
     unsigned int i, dim;
     uint32_t s;
@@ -4281,13 +4295,16 @@ static struct hlsl_ir_node *raise_elementwise_op_swizzles(struct hlsl_ctx *ctx,
     if (swizzle->val.node->type != HLSL_IR_EXPR)
         return NULL;
     expr = hlsl_ir_expr(swizzle->val.node);
-    if (expr->op != HLSL_OP2_MUL)
+    if (!is_op_elementwise(expr->op))
         return NULL;
     if (list_count(&swizzle->val.node->uses) != 1)
         return NULL;
 
-    for (i = 0; i < 2; ++i)
+    for (i = 0; i < HLSL_MAX_OPERANDS; ++i)
     {
+        if (!expr->operands[i].node)
+            break;
+
         if (expr->operands[i].node->type == HLSL_IR_SWIZZLE)
         {
             operand_swizzle = hlsl_ir_swizzle(expr->operands[i].node);
@@ -4302,7 +4319,7 @@ static struct hlsl_ir_node *raise_elementwise_op_swizzles(struct hlsl_ctx *ctx,
         }
     }
 
-    return hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_MUL, combined_swizzles[0], combined_swizzles[1]);
+    return hlsl_block_add_expr(ctx, block, expr->op, combined_swizzles, instr->data_type, &instr->loc);
 }
 
 static bool is_vectorizable_dot(struct hlsl_ctx *ctx,
