@@ -177,6 +177,52 @@ static void shader_glsl_print_tgsm_name(struct vkd3d_string_buffer *buffer,
     vkd3d_string_buffer_printf(buffer, "%s_tgsm_%u", gen->prefix, idx);
 }
 
+static void shader_glsl_print_parameter(struct vkd3d_string_buffer *buffer,
+        struct vkd3d_glsl_generator *gen, const struct vsir_operand *reg)
+{
+    const struct vkd3d_default_parameter_info *default_info;
+    const struct vkd3d_shader_parameter1 *parameter;
+
+    if (!(parameter = vsir_program_get_parameter(gen->program, reg->idx[0].offset)))
+    {
+        WARN("Unresolved shader parameter %#x.\n", reg->idx[0].offset);
+        default_info = vkd3d_get_default_parameter_info(reg->idx[0].offset);
+        vkd3d_string_buffer_printf(buffer, "%#xu", default_info ? default_info->default_value.u : 0);
+        return;
+    }
+
+    if (parameter->type == VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT)
+    {
+        const struct vkd3d_shader_parameter_immediate_constant1 *c = &parameter->u.immediate_constant;
+
+        if (reg->dimension == VSIR_DIMENSION_SCALAR)
+        {
+            vkd3d_string_buffer_printf(buffer, "%#xu", c->u.u32);
+        }
+        else if (reg->dimension == VSIR_DIMENSION_VEC4)
+        {
+            uint32_t u[4];
+
+            memcpy(u, c, sizeof(u));
+            vkd3d_string_buffer_printf(buffer, "uvec4(%#xu, %#xu, %#xu, %#xu)", u[0], u[1], u[2], u[3]);
+        }
+        else
+        {
+            vkd3d_string_buffer_printf(buffer, "<unhandled_dimension \"%s\" (%#x)>",
+                    vsir_dimension_get_name(reg->dimension, "<unknown>"), reg->dimension);
+            vkd3d_glsl_compiler_error(gen, VKD3D_SHADER_ERROR_GLSL_INTERNAL,
+                    "Internal compiler error: Unhandled dimension \"%s\" (%#x).",
+                    vsir_dimension_get_name(reg->dimension, "<unknown>"), reg->dimension);
+        }
+    }
+    else
+    {
+        vkd3d_glsl_compiler_error(gen, VKD3D_SHADER_ERROR_GLSL_INTERNAL,
+                "Internal compiler error: Unhandled parameter type %#x.", parameter->type);
+        vkd3d_string_buffer_printf(buffer, "<unhandled parameter %#x>", parameter->type);
+    }
+}
+
 static void shader_glsl_print_operand_name(struct vkd3d_string_buffer *buffer,
         struct vkd3d_glsl_generator *gen, const struct vsir_operand *reg)
 {
@@ -310,6 +356,14 @@ static void shader_glsl_print_operand_name(struct vkd3d_string_buffer *buffer,
             vkd3d_string_buffer_printf(buffer, "o_mask");
             break;
 
+        case VSIR_REGISTER_OUT_POINT_SIZE:
+            vkd3d_string_buffer_printf(buffer, "gl_PointSize");
+            break;
+
+        case VSIR_REGISTER_PARAMETER:
+            shader_glsl_print_parameter(buffer, gen, reg);
+            break;
+
         default:
             vkd3d_glsl_compiler_error(gen, VKD3D_SHADER_ERROR_GLSL_INTERNAL,
                     "Internal compiler error: Unhandled register type \"%s\" (%#x).",
@@ -422,7 +476,10 @@ static void shader_glsl_print_src(struct vkd3d_string_buffer *buffer, struct vkd
 
     switch (reg->type)
     {
+        /* For IMMCONST and PARAMETER, the values may be float, but we use UINT
+         * to ensure we preserve the exact bit pattern. */
         case VSIR_REGISTER_IMMCONST:
+        case VSIR_REGISTER_PARAMETER:
         case VSIR_REGISTER_THREADID:
         case VSIR_REGISTER_THREADGROUPID:
         case VSIR_REGISTER_LOCALTHREADID:

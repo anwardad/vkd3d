@@ -81,6 +81,8 @@ struct gl_runner
     enum vkd3d_shader_tessellator_output_primitive output_primitive;
     enum vkd3d_shader_tessellator_partitioning partitioning;
 
+    struct vkd3d_shader_scan_signature_info signatures[SHADER_TYPE_COUNT];
+
     struct vkd3d_shader_combined_resource_sampler *combined_samplers;
     unsigned int combined_sampler_count;
     enum shading_language language;
@@ -230,6 +232,7 @@ static const struct format_info *get_format_info(enum DXGI_FORMAT format, bool i
         {DXGI_FORMAT_R32G32_SINT,        2, true,  false, GL_RG32I,              GL_RG_INTEGER,      GL_INT},
         {DXGI_FORMAT_R8G8B8A8_UNORM,     4, true,  false, GL_RGBA8,              GL_RGBA,            GL_UNSIGNED_BYTE},
         {DXGI_FORMAT_R8G8B8A8_UINT,      4, true,  false, GL_RGBA8UI,            GL_RGBA_INTEGER,    GL_UNSIGNED_BYTE},
+        {DXGI_FORMAT_B8G8R8A8_UNORM,     4, true,  false, GL_RGBA8,              GL_BGRA,            GL_UNSIGNED_BYTE},
         {DXGI_FORMAT_R32_FLOAT,          1, false, false, GL_R32F,               GL_RED,             GL_FLOAT},
         {DXGI_FORMAT_R32_FLOAT,          1, false, true,  GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT},
         {DXGI_FORMAT_D32_FLOAT,          1, false, true,  GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT},
@@ -737,6 +740,8 @@ static uint32_t get_clip_distance_mask(const struct vkd3d_shader_signature *outp
 static bool compile_shader(struct gl_runner *runner, enum shader_type shader_type,
         ID3DBlob *blob, struct vkd3d_shader_code *out)
 {
+    struct vkd3d_shader_d3dbc_source_info d3dbc_source_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_D3DBC_SOURCE_INFO};
+    struct vkd3d_shader_varying_map_info varying_map_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_VARYING_MAP_INFO};
     struct vkd3d_shader_spirv_target_info spirv_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO};
     struct vkd3d_shader_interface_info interface_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_INTERFACE_INFO};
     struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
@@ -745,10 +750,10 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
     struct vkd3d_shader_scan_hull_shader_tessellation_info tessellation_info;
     struct vkd3d_shader_spirv_domain_shader_target_info domain_info;
     struct vkd3d_shader_combined_resource_sampler *sampler;
-    struct vkd3d_shader_scan_signature_info signature_info;
     enum vkd3d_shader_spirv_extension spirv_extensions[1];
+    struct vkd3d_shader_varying_map varying_map[12];
     struct vkd3d_shader_resource_binding *binding;
-    struct vkd3d_shader_parameter parameters[1];
+    struct shader_parameters params;
     unsigned int count, i;
     char *messages;
     int ret;
@@ -772,17 +777,17 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
     info.next = &combined_sampler_info;
     info.source.code = ID3D10Blob_GetBufferPointer(blob);
     info.source.size = ID3D10Blob_GetBufferSize(blob);
-    info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
+    if (runner->r.shader_model < SHADER_MODEL_4_0)
+        info.source_type = VKD3D_SHADER_SOURCE_D3D_BYTECODE;
+    else
+        info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
     info.target_type = runner->language == SPIR_V ? VKD3D_SHADER_TARGET_SPIRV_BINARY : VKD3D_SHADER_TARGET_GLSL;
     info.options = options;
     info.option_count = ARRAY_SIZE(options);
     info.log_level = VKD3D_SHADER_LOG_WARNING;
 
     combined_sampler_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_COMBINED_RESOURCE_SAMPLER_INFO;
-    combined_sampler_info.next = &signature_info;
-
-    signature_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO;
-    signature_info.next = &tessellation_info;
+    combined_sampler_info.next = &tessellation_info;
 
     tessellation_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_HULL_SHADER_TESSELLATION_INFO;
     tessellation_info.next = NULL;
@@ -824,8 +829,7 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
     }
     vkd3d_shader_free_scan_combined_resource_sampler_info(&combined_sampler_info);
 
-    runner->clip_distance_mask[shader_type] = get_clip_distance_mask(&signature_info.output);
-    vkd3d_shader_free_scan_signature_info(&signature_info);
+    runner->clip_distance_mask[shader_type] = get_clip_distance_mask(&runner->signatures[shader_type].output);
 
     if (runner->language == SPIR_V)
     {
@@ -842,15 +846,12 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
         info.next = &interface_info;
     }
 
-    if (shader_type == SHADER_TYPE_DS)
-    {
-        interface_info.next = &domain_info;
+    interface_info.next = &domain_info;
 
-        domain_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_DOMAIN_SHADER_TARGET_INFO;
-        domain_info.next = NULL;
-        domain_info.output_primitive = runner->output_primitive;
-        domain_info.partitioning = runner->partitioning;
-    }
+    domain_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_DOMAIN_SHADER_TARGET_INFO;
+    domain_info.next = &params.info;
+    domain_info.output_primitive = runner->output_primitive;
+    domain_info.partitioning = runner->partitioning;
 
     for (i = 0; i < ARRAY_SIZE(runner->r.uniform_buffers); ++i)
     {
@@ -900,13 +901,38 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
     interface_info.combined_samplers = runner->combined_samplers;
     interface_info.combined_sampler_count = runner->combined_sampler_count;
 
-    parameters[0].name = VKD3D_SHADER_PARAMETER_NAME_RASTERIZER_SAMPLE_COUNT;
-    parameters[0].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[0].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[0].u.immediate_constant.u.u32 = runner->r.sample_count;
+    init_vkd3d_shader_parameters(&runner->r, &params);
 
-    spirv_info.parameter_count = ARRAY_SIZE(parameters);
-    spirv_info.parameters = parameters;
+    if (shader_type == SHADER_TYPE_VS && info.source_type == VKD3D_SHADER_SOURCE_D3D_BYTECODE)
+    {
+        params.info.next = &varying_map_info;
+
+        varying_map_info.varying_map = varying_map;
+        vkd3d_shader_build_varying_map(&runner->signatures[SHADER_TYPE_VS].output,
+                &runner->signatures[SHADER_TYPE_PS].input, &varying_map_info.varying_count, varying_map);
+        ok(varying_map_info.varying_count <= ARRAY_SIZE(varying_map),
+                "Got unexpected count %u.\n", varying_map_info.varying_count);
+    }
+    else if (shader_type == SHADER_TYPE_PS && info.source_type == VKD3D_SHADER_SOURCE_D3D_BYTECODE)
+    {
+        params.info.next = &d3dbc_source_info;
+
+        for (i = 0; i < runner->r.resource_count; ++i)
+        {
+            const struct resource *resource = runner->r.resources[i];
+
+            if (resource->desc.type != RESOURCE_TYPE_TEXTURE
+                    || resource->desc.slot > ARRAY_SIZE(d3dbc_source_info.texture_dimensions))
+                continue;
+
+            if (resource->desc.dimension == RESOURCE_DIMENSION_3D)
+                d3dbc_source_info.texture_dimensions[resource->desc.slot] = VKD3D_SHADER_RESOURCE_TEXTURE_3D;
+            else if (resource->desc.dimension == RESOURCE_DIMENSION_CUBE)
+                d3dbc_source_info.texture_dimensions[resource->desc.slot] = VKD3D_SHADER_RESOURCE_TEXTURE_CUBE;
+            else
+                d3dbc_source_info.texture_dimensions[resource->desc.slot] = VKD3D_SHADER_RESOURCE_TEXTURE_2D;
+        }
+    }
 
     ret = vkd3d_shader_compile(&info, out, &messages);
     if (messages && vkd3d_test_state.debug_level)
@@ -1025,6 +1051,39 @@ static GLuint create_shader(struct gl_runner *runner, enum shader_type shader_ty
     return id;
 }
 
+static ID3D10Blob *compile_hlsl_and_scan(struct gl_runner *runner, enum shader_type type)
+{
+    struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
+    struct shader_parameters params;
+    enum vkd3d_result ret;
+    ID3D10Blob *blob;
+
+    if (!(blob = compile_hlsl(&runner->r, type)))
+        return NULL;
+
+    info.next = &params.info;
+    info.source.code = ID3D10Blob_GetBufferPointer(blob);
+    info.source.size = ID3D10Blob_GetBufferSize(blob);
+    if (runner->r.shader_model < SHADER_MODEL_4_0)
+        info.source_type = VKD3D_SHADER_SOURCE_D3D_BYTECODE;
+    else
+        info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
+    info.target_type = VKD3D_SHADER_TARGET_SPIRV_BINARY;
+
+    init_vkd3d_shader_parameters(&runner->r, &params);
+    params.info.next = &runner->signatures[type];
+
+    runner->signatures[type].type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO;
+    runner->signatures[type].next = NULL;
+    if ((ret = vkd3d_shader_scan(&info, NULL)) < 0)
+    {
+        ID3D10Blob_Release(blob);
+        return NULL;
+    }
+
+    return blob;
+}
+
 static GLuint compile_compute_shader_program(struct gl_runner *runner)
 {
     GLuint program_id, cs_id;
@@ -1032,7 +1091,7 @@ static GLuint compile_compute_shader_program(struct gl_runner *runner)
     GLint status;
 
     reset_combined_samplers(runner);
-    if (!(cs_blob = compile_hlsl(&runner->r, SHADER_TYPE_CS)))
+    if (!(cs_blob = compile_hlsl_and_scan(runner, SHADER_TYPE_CS)))
         return 0;
 
     cs_id = create_shader(runner, SHADER_TYPE_CS, cs_blob);
@@ -1243,39 +1302,39 @@ static GLenum get_texture_reduction_mode_gl(D3D12_FILTER filter)
     }
 }
 
-static GLuint compile_graphics_shader_program(struct gl_runner *runner, ID3D10Blob **vs_blob)
+static GLuint compile_graphics_shader_program(struct gl_runner *runner)
 {
-    ID3D10Blob *fs_blob, *hs_blob = NULL, *ds_blob = NULL, *gs_blob = NULL;
+    ID3D10Blob *vs_blob, *fs_blob, *hs_blob = NULL, *ds_blob = NULL, *gs_blob = NULL;
     GLuint program_id, vs_id, fs_id, hs_id = 0, ds_id = 0, gs_id = 0;
     bool succeeded;
     GLint status;
 
     reset_combined_samplers(runner);
 
-    *vs_blob = compile_hlsl(&runner->r, SHADER_TYPE_VS);
-    fs_blob = compile_hlsl(&runner->r, SHADER_TYPE_PS);
-    succeeded = *vs_blob && fs_blob;
+    vs_blob = compile_hlsl_and_scan(runner, SHADER_TYPE_VS);
+    fs_blob = compile_hlsl_and_scan(runner, SHADER_TYPE_PS);
+    succeeded = vs_blob && fs_blob;
 
     if (runner->r.shader_source[SHADER_TYPE_HS])
     {
-        hs_blob = compile_hlsl(&runner->r, SHADER_TYPE_HS);
+        hs_blob = compile_hlsl_and_scan(runner, SHADER_TYPE_HS);
         succeeded = succeeded && hs_blob;
     }
     if (runner->r.shader_source[SHADER_TYPE_DS])
     {
-        ds_blob = compile_hlsl(&runner->r, SHADER_TYPE_DS);
+        ds_blob = compile_hlsl_and_scan(runner, SHADER_TYPE_DS);
         succeeded = succeeded && ds_blob;
     }
     if (runner->r.shader_source[SHADER_TYPE_GS])
     {
-        gs_blob = compile_hlsl(&runner->r, SHADER_TYPE_GS);
+        gs_blob = compile_hlsl_and_scan(runner, SHADER_TYPE_GS);
         succeeded = succeeded && gs_blob;
     }
 
     if (!succeeded)
         goto fail;
 
-    if (!(vs_id = create_shader(runner, SHADER_TYPE_VS, *vs_blob)))
+    if (!(vs_id = create_shader(runner, SHADER_TYPE_VS, vs_blob)))
         goto fail;
 
     if (!(fs_id = create_shader(runner, SHADER_TYPE_PS, fs_blob)))
@@ -1321,8 +1380,14 @@ static GLuint compile_graphics_shader_program(struct gl_runner *runner, ID3D10Bl
         glAttachShader(program_id, gs_id);
     glLinkProgram(program_id);
     glGetProgramiv(program_id, GL_LINK_STATUS, &status);
+    todo_if(runner->r.is_todo) bug_if(runner->r.is_bug)
     ok(status, "Failed to link program.\n");
     trace_info_log(program_id, true);
+    if (!status)
+    {
+        glDeleteProgram(program_id);
+        program_id = 0;
+    }
 
     if (gs_id)
         glDeleteShader(gs_id);
@@ -1336,6 +1401,10 @@ static GLuint compile_graphics_shader_program(struct gl_runner *runner, ID3D10Bl
     return program_id;
 
 fail:
+    for (unsigned i = 0; i < SHADER_TYPE_COUNT; ++i)
+        vkd3d_shader_free_scan_signature_info(&runner->signatures[i]);
+    memset(runner->signatures, 0, sizeof(runner->signatures));
+
     if (gs_blob)
         ID3D10Blob_Release(gs_blob);
     if (ds_blob)
@@ -1344,8 +1413,8 @@ fail:
         ID3D10Blob_Release(hs_blob);
     if (fs_blob)
         ID3D10Blob_Release(fs_blob);
-    if (*vs_blob)
-        ID3D10Blob_Release(*vs_blob);
+    if (vs_blob)
+        ID3D10Blob_Release(vs_blob);
     return 0;
 }
 
@@ -1395,10 +1464,8 @@ static bool gl_runner_draw(struct shader_runner *r, D3D_PRIMITIVE_TOPOLOGY topol
         unsigned int vertex_count, unsigned int instance_count, unsigned int first_vertex, unsigned int first_instance)
 {
     unsigned int attribute_idx, fb_width, fb_height, rt_count, ubo_count, i, j;
-    struct vkd3d_shader_signature vs_input_signature;
     GLuint program_id, ubo_id[MAX_UNIFORM_BUFFERS];
     struct gl_runner *runner = gl_runner(r);
-    struct vkd3d_shader_code vs_dxbc;
     uint32_t clip_distance_mask, map;
     uint8_t *attribute_offsets[32];
     struct
@@ -1407,15 +1474,13 @@ static bool gl_runner_draw(struct shader_runner *r, D3D_PRIMITIVE_TOPOLOGY topol
         GLsizei stride;
     } vbo_info[MAX_RESOURCES];
     GLint max_clip_distance_count;
-    ID3D10Blob *vs_blob;
-    int ret;
     struct
     {
         GLuint id;
     } sampler_info[MAX_SAMPLERS];
     GLenum draw_buffers[8];
 
-    program_id = compile_graphics_shader_program(runner, &vs_blob);
+    program_id = compile_graphics_shader_program(runner);
     todo_if(runner->r.is_todo) ok(program_id, "Failed to compile shader program.\n");
     if (!program_id)
         return false;
@@ -1569,6 +1634,13 @@ static bool gl_runner_draw(struct shader_runner *r, D3D_PRIMITIVE_TOPOLOGY topol
         }
     }
 
+    glDisable(GL_PROGRAM_POINT_SIZE);
+    for (i = 0; i < runner->signatures[SHADER_TYPE_VS].output.element_count; ++i)
+    {
+        if (!ascii_strcasecmp(runner->signatures[SHADER_TYPE_VS].output.elements[i].semantic_name, "psize"))
+            glEnable(GL_PROGRAM_POINT_SIZE);
+    }
+
     glEnable(GL_SAMPLE_MASK);
     glSampleMaski(0, runner->r.sample_mask);
 
@@ -1576,20 +1648,23 @@ static bool gl_runner_draw(struct shader_runner *r, D3D_PRIMITIVE_TOPOLOGY topol
     {
         for (i = 0; i < r->viewport_count; ++i)
         {
-            glViewportIndexedf(i, r->viewports[i].x, r->viewports[i].y, r->viewports[i].width, r->viewports[i].height);
+            const struct viewport *vp = &r->viewports[i];
+
+            if (runner->r.shader_model < SHADER_MODEL_4_0)
+                glViewportIndexedf(i, vp->x + 0.5f, vp->y + 0.5f, vp->width, vp->height);
+            else
+                glViewportIndexedf(i, vp->x, vp->y, vp->width, vp->height);
         }
     }
     else
     {
-        glViewport(0, 0, fb_width, fb_height);
+        if (runner->r.shader_model < SHADER_MODEL_4_0)
+            glViewportIndexedf(0, 0.5f, 0.5f, fb_width, fb_height);
+        else
+            glViewport(0, 0, fb_width, fb_height);
     }
     glScissor(0, 0, fb_width, fb_height);
     glDrawBuffers(rt_count, draw_buffers);
-
-    vs_dxbc.code = ID3D10Blob_GetBufferPointer(vs_blob);
-    vs_dxbc.size = ID3D10Blob_GetBufferSize(vs_blob);
-    ret = vkd3d_shader_parse_input_signature(&vs_dxbc, &vs_input_signature, NULL);
-    ok(!ret, "Failed to parse input signature, error %d.\n", ret);
 
     map = runner->attribute_map;
     for (i = 0, runner->attribute_map = 0; i < runner->r.input.element_count; ++i)
@@ -1598,7 +1673,7 @@ static bool gl_runner_draw(struct shader_runner *r, D3D_PRIMITIVE_TOPOLOGY topol
         const struct vkd3d_shader_signature_element *signature_element;
         const struct format_info *format;
 
-        if (!(signature_element = vkd3d_shader_find_signature_element(&vs_input_signature,
+        if (!(signature_element = vkd3d_shader_find_signature_element(&runner->signatures[SHADER_TYPE_VS].input,
                 element->name, element->index, 0)))
             continue;
         attribute_idx = signature_element->register_index;
@@ -1614,7 +1689,6 @@ static bool gl_runner_draw(struct shader_runner *r, D3D_PRIMITIVE_TOPOLOGY topol
         glEnableVertexAttribArray(attribute_idx);
         runner->attribute_map |= attribute_idx;
     }
-    vkd3d_shader_free_shader_signature(&vs_input_signature);
 
     for (i = 0, clip_distance_mask = 0; i < SHADER_TYPE_COUNT; ++i)
     {
@@ -1664,9 +1738,11 @@ static bool gl_runner_draw(struct shader_runner *r, D3D_PRIMITIVE_TOPOLOGY topol
     if (ubo_count)
         glDeleteBuffers(ubo_count, ubo_id);
 
-    ID3D10Blob_Release(vs_blob);
     glDeleteProgram(program_id);
 
+    for (i = 0; i < SHADER_TYPE_COUNT; ++i)
+        vkd3d_shader_free_scan_signature_info(&runner->signatures[i]);
+    memset(runner->signatures, 0, sizeof(runner->signatures));
     return true;
 }
 
@@ -1788,15 +1864,34 @@ static const struct shader_runner_ops gl_runner_ops =
 
 static void run_tests(enum shading_language language)
 {
+    const char *executor = (language == SPIR_V ? "OpenGL/SPIR-V" : "OpenGL/GLSL");
     struct gl_runner runner;
+    bool skip_sm2 = test_skipping_execution(executor, HLSL_COMPILER, SHADER_MODEL_2_0, SHADER_MODEL_3_0);
+    bool skip_sm4 = test_skipping_execution(executor, HLSL_COMPILER, SHADER_MODEL_4_0, SHADER_MODEL_5_1);
 
-    if (test_skipping_execution(language == SPIR_V ? "OpenGL/SPIR-V" : "OpenGL/GLSL",
-            HLSL_COMPILER, SHADER_MODEL_4_0, SHADER_MODEL_5_1))
+    if (skip_sm2 && skip_sm4)
         return;
 
     if (!gl_runner_init(&runner, language))
         return;
-    run_shader_tests(&runner.r, &runner.caps, &gl_runner_ops, NULL);
+
+    if (!skip_sm2 && language == SPIR_V)
+    {
+        runner.caps.minimum_shader_model = SHADER_MODEL_2_0;
+        runner.caps.maximum_shader_model = SHADER_MODEL_3_0;
+        run_shader_tests(&runner.r, &runner.caps, &gl_runner_ops, NULL);
+    }
+
+    /* Fog requires remapping, which is only correct for sm1. */
+    runner.caps.shader_caps[SHADER_CAP_FOG] = false;
+
+    if (!skip_sm4)
+    {
+        runner.caps.minimum_shader_model = SHADER_MODEL_4_0;
+        runner.caps.maximum_shader_model = SHADER_MODEL_5_1;
+        run_shader_tests(&runner.r, &runner.caps, &gl_runner_ops, NULL);
+    }
+
     gl_runner_cleanup(&runner);
 }
 
