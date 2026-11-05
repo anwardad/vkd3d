@@ -1448,6 +1448,7 @@ void run_shader_tests_metal(void *dxc_compiler)
         runner.caps.compiler = HLSL_COMPILER;
         runner.caps.minimum_shader_model = SHADER_MODEL_4_0;
         runner.caps.maximum_shader_model = SHADER_MODEL_5_1;
+        runner.caps.tags[SHADER_RUNNER_TAG_TPF].present = true;
         run_shader_tests(&runner.r, &runner.caps, &metal_runner_ops, NULL);
     }
 
@@ -1456,6 +1457,7 @@ void run_shader_tests_metal(void *dxc_compiler)
         runner.caps.compiler = "dxcompiler";
         runner.caps.minimum_shader_model = SHADER_MODEL_6_0;
         runner.caps.maximum_shader_model = SHADER_MODEL_MAX;
+        runner.caps.tags[SHADER_RUNNER_TAG_TPF].present = false;
         run_shader_tests(&runner.r, &runner.caps, &metal_runner_ops, dxc_compiler);
     }
 

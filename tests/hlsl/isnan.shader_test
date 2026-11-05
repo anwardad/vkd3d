@@ -22,7 +22,7 @@ float4 main() : sv_target
 [test]
 write cbv-0 (0) f32(inf, nan, 1.0, 0.0)
 draw quad
-if(sm<6) todo(mesa<26 & radv | sm>=4 & !mvk<1.4.0 & !msl) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
+if(sm<6) todo(mesa<26 & radv | sm>=4 & (!mvk<1.4.0 & !msl | mvk<1.4.0 & !tpf)) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
 if(sm>=6) probe (0, 0) f32(0.0, 10.0, 0.0, 0.0)
 
 [pixel-shader]
@@ -82,7 +82,7 @@ draw quad
 todo(sm<4 & mesa<26 & radv) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
 write cbv-0 (0) f32(inf, -inf, nan, -nan)
 draw quad
-if(sm<6) todo(sm<4 & mesa<26 & radv | sm>=4 & !mvk<1.4.0 & !msl) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
+if(sm<6) todo(sm<4 & mesa<26 & radv | sm>=4 & (!mvk<1.4.0 & !msl | mvk<1.4.0 & !tpf)) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
 if(sm>=6) probe (0, 0) f32(0.0, 0.0, 10.0, 10.0)
 
 [pixel-shader]
@@ -121,7 +121,7 @@ probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
 write cbv-0 (0) f32(inf, nan, 1.0, inf)
 write cbv-0 (4) f32(inf, 1.0, nan, -inf)
 draw quad
-if(sm<6) todo(mesa<26 & radv | sm>=4 & !mvk<1.4.0 & !msl) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
+if(sm<6) todo(mesa<26 & radv | sm>=4 & (!mvk<1.4.0 & !msl | mvk<1.4.0 & !tpf)) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
 if(sm>=6) probe (0, 0) f32(0.0, 10.0, 10.0, 10.0)
 
 [pixel-shader]
@@ -167,7 +167,7 @@ float4 main() : sv_target
 
 [test]
 draw quad
-if(sm<6) todo(mesa<26 & radv | sm>=4 & !mvk<1.4.0 & !msl) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
+if(sm<6) todo(mesa<26 & radv | sm>=4 & (!mvk<1.4.0 & !msl | mvk<1.4.0 & !tpf)) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
 if(sm>=6) bug(llvmpipe) probe (0, 0) f32(0.0, 10.0, 0.0, 0.0)
 % ^ We get f32(10, 10, 0, 0) on llvmpipe.
 
@@ -403,5 +403,5 @@ write cbv-0 (16) f32(0.0, 0.0, 0.0, 0.0)
 write cbv-0 (20) f32(0.0, 0.0, 0.0, 0.0)
 write cbv-0 (24) f32(0.0, 0.0, 0.0, 0.0)
 todo(sm<3) draw quad
-if(sm<6) todo(sm>=4 & !mvk<1.4.0 & !msl) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0);
+if(sm<6) todo(sm>=4 & (!mvk<1.4.0 & !msl | mvk<1.4.0 & !tpf)) probe (0, 0) f32(0.0, 0.0, 0.0, 0.0);
 if(sm>=6) probe (0, 0) f32(10.0, 10.0, 10.0, 10.0);

@@ -371,6 +371,7 @@ static BOOL init_test_context(struct d3d11_shader_runner *runner)
     }
 
     runner->caps.tags[SHADER_RUNNER_TAG_D3D11].present = true;
+    runner->caps.tags[SHADER_RUNNER_TAG_TPF].present = true;
     runner->caps.tags[SHADER_RUNNER_TAG_WINDOWS].present = true;
 
     if (test_options.use_warp_device)

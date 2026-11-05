@@ -399,6 +399,7 @@ static bool gl_runner_init(struct gl_runner *runner, enum shading_language langu
         runner->caps.shader_caps[SHADER_CAP_TEXTURE_SWIZZLE] = true;
 
         runner->caps.tags[SHADER_RUNNER_TAG_OPENGL].present = true;
+        runner->caps.tags[SHADER_RUNNER_TAG_TPF].present = true;
 
         if (runner->language == GLSL)
             runner->caps.tags[SHADER_RUNNER_TAG_GLSL].present = true;

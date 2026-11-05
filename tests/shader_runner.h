@@ -52,6 +52,8 @@ enum shader_model
     SHADER_MODEL_MAX = SHADER_MODEL_6_6,
 };
 
+const char *shader_model_string(enum shader_model model);
+
 enum shader_type
 {
     SHADER_TYPE_CS,
@@ -195,6 +197,7 @@ enum shader_runner_tag
     SHADER_RUNNER_TAG_D3D11,
     SHADER_RUNNER_TAG_D3D12,
     SHADER_RUNNER_TAG_D3D9,
+    SHADER_RUNNER_TAG_D3DBC,
     SHADER_RUNNER_TAG_GLSL,
     SHADER_RUNNER_TAG_INTEL,
     SHADER_RUNNER_TAG_LLVM,
@@ -208,6 +211,7 @@ enum shader_runner_tag
     SHADER_RUNNER_TAG_RADEONSI,
     SHADER_RUNNER_TAG_RADV,
     SHADER_RUNNER_TAG_SPIRV,
+    SHADER_RUNNER_TAG_TPF,
     SHADER_RUNNER_TAG_VULKAN,
     SHADER_RUNNER_TAG_WARP,
     SHADER_RUNNER_TAG_WINDOWS,
