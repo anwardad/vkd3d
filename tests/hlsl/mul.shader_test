@@ -427,7 +427,7 @@ write cbv-0 (12) f32(1.3, 1.4, 1.5, 1.6)
 write cbv-0 (16) f32(1.7, 1.8, 1.9, 2.0)
 write cbv-0 (20) f32(1.7, 1.8, 1.9, 2.0)
 draw quad
-todo(radv & mesa>=26 & sm<4 | mvk<1.4.0 | mvk & sm<4 | msl) probe (0, 0) f32(0, 0, 0, 0)
+todo(radv & mesa>=26 & sm<4 | msl) probe (0, 0) f32(0, 0, 0, 0)
 
 % Test that mul(column_major matrix, vector) is performed as if using mad instructions.
 [pixel-shader]
@@ -459,7 +459,7 @@ write cbv-0 (12) f32(1.3, 1.4, 1.5, 1.6)
 write cbv-0 (16) f32(1.7, 1.8, 1.9, 2.0)
 write cbv-0 (20) f32(1.7, 1.8, 1.9, 2.0)
 draw quad
-todo(radv & mesa>=26 & sm<4 | mvk<1.4.0 | mvk & sm<4 | msl) probe (0, 0) f32(0, 0, 0, 0)
+todo(radv & mesa>=26 & sm<4 | msl) probe (0, 0) f32(0, 0, 0, 0)
 
 % Test that mul(row_major matrix, vector) is performed as if using dp4 instructions.
 [pixel-shader]
@@ -528,7 +528,7 @@ write cbv-0 (12) f32(1.3, 1.4, 1.5, 1.6)
 write cbv-0 (16) f32(1.7, 1.8, 1.9, 2.0)
 write cbv-0 (20) f32(1.7, 1.8, 1.9, 2.0)
 draw quad
-todo(radv & mesa>=26 & sm<4 | mvk<1.4.0 | mvk & sm<4 | msl) probe (0, 0) f32(0, 0, 0, 0)
+todo(radv & mesa>=26 & sm<4 | msl) probe (0, 0) f32(0, 0, 0, 0)
 
 [pixel-shader]
 row_major float4x4 a;
@@ -911,7 +911,7 @@ write cbv-0 (36) f32(2.1, 2.2, 2.3, 2.4)
 write cbv-0 (40) f32(2.5, 2.6, 2.7, 2.8)
 write cbv-0 (44) f32(2.9, 3.0, 3.1, 3.2)
 draw quad
-todo(radv & mesa>=26 & sm<4 | mvk<1.4.0 | mvk & sm<4 | msl) probe (0, 0) f32(0, 0, 0, 0)
+todo(radv & mesa>=26 & sm<4 | msl) probe (0, 0) f32(0, 0, 0, 0)
 
 [pixel-shader]
 row_major float4x4 a;
@@ -968,7 +968,7 @@ write cbv-0 (28) f32(2.9, 3.0, 3.1, 3.2)
 write cbv-0 (32) f32(3.3, 3.4, 3.5, 3.6)
 write cbv-0 (36) f32(3.3, 3.4, 3.5, 3.6)
 draw quad
-todo(radv & mesa<26 & sm<4 | opengl & !radeonsi | mvk<1.4.0 | mvk & sm<4 | msl) probe (0, 0) f32(0, 0, 0, 0)
+todo(radv & mesa<26 & sm<4 | opengl & !radeonsi | mvk & sm<3 | msl) probe (0, 0) f32(0, 0, 0, 0)
 
 [pixel-shader]
 row_major float2x3 aa, a;

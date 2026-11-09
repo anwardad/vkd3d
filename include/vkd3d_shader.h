@@ -476,6 +476,8 @@ enum vkd3d_shader_compile_option_name
      * "0 * x" can be transformed into "0" only when it can be determined that
      * "x" is neither a NaN nor an infinity.
      *
+     * This also preempts the folding of mul and add into mad instructions.
+     *
      * The default value is 1.
      *
      * \since 2.2
