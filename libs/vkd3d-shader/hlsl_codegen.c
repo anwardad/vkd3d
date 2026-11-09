@@ -7521,6 +7521,46 @@ static void compute_liveness(struct hlsl_ctx *ctx, struct hlsl_block *body)
     compute_liveness_recurse(body, 0, 0);
 }
 
+static struct hlsl_ir_node *fold_mads(struct hlsl_ctx *ctx,
+        struct hlsl_ir_node *instr, struct hlsl_block *block)
+{
+    struct hlsl_ir_node *operand, *mad;
+    struct hlsl_ir_expr *add, *mul;
+    unsigned int t;
+
+    if (instr->type != HLSL_IR_EXPR)
+        return false;
+    add = hlsl_ir_expr(instr);
+    if (add->op != HLSL_OP2_ADD)
+        return false;
+    if (instr->data_type->e.numeric.type != HLSL_TYPE_FLOAT)
+        return false;
+
+    /* TODO: Avoid folding if the precise flag is propagated to this
+     * instruction. */
+
+    for (t = 0; t < 2; ++t)
+    {
+        operand = add->operands[t].node;
+        if (operand->type != HLSL_IR_EXPR)
+            continue;
+        mul = hlsl_ir_expr(operand);
+        if (mul->op != HLSL_OP2_MUL)
+            continue;
+        if (operand->data_type->e.numeric.type != HLSL_TYPE_FLOAT)
+            continue;
+        if (list_count(&mul->node.uses) > 1)
+            continue;
+
+        mad = hlsl_block_add_ternary_expr(ctx, block, HLSL_OP3_MAD,
+                mul->operands[0].node, mul->operands[1].node,
+                add->operands[1 - t].node);
+        return mad;
+    }
+
+    return false;
+}
+
 static void run_dead_code_elimination_passes(struct hlsl_ctx *ctx, struct hlsl_block *body)
 {
     bool progress;
@@ -16968,9 +17008,10 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct vsir_program *pr
     }
 
     if (profile->major_version < 2)
-    {
         replace_ir(ctx, lower_abs, body);
-    }
+
+    if (!ctx->compile_info.enforce_ieee_754_fp)
+        replace_ir(ctx, fold_mads, body);
 
     replace_ir(ctx, validate_nonconstant_vector_store_derefs, body);
 
