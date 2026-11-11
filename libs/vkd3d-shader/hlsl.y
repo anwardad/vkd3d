@@ -4513,16 +4513,73 @@ static bool intrinsic_modf(struct hlsl_ctx *ctx,
     return !!add_user_call(ctx, func, params, loc);
 }
 
+static struct hlsl_ir_node *add_isuniform_expr(struct hlsl_ctx *ctx,
+        struct hlsl_block *block, struct hlsl_ir_node *vec)
+{
+    struct hlsl_type *type = hlsl_get_scalar_type(ctx, HLSL_TYPE_BOOL);
+    struct hlsl_ir_node *operands[HLSL_MAX_OPERANDS] = {vec};
+
+    return hlsl_block_add_expr(ctx, block, HLSL_OP1_ISUNIFORM, operands, type, &vec->loc);
+}
+
+static struct hlsl_ir_node *add_is_matrix_originally_col_major_check(
+        struct hlsl_ctx *ctx, struct hlsl_block *block, struct hlsl_ir_node *instr)
+{
+    struct hlsl_ir_node *idx, *col, *check, *and = NULL;
+
+    VKD3D_ASSERT(instr->data_type->class == HLSL_CLASS_MATRIX);
+
+    for (size_t i = 0; i < instr->data_type->e.numeric.dimx; ++i)
+    {
+        idx = hlsl_block_add_uint_constant(ctx, block, i, &instr->loc);
+        col = hlsl_block_add_column_index(ctx, block, instr, idx, &instr->loc);
+        check = add_isuniform_expr(ctx, block, col);
+
+        if (!and)
+            and = check;
+        else
+            and = hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_LOGIC_AND, and, check);
+    }
+    return and;
+}
+
+static struct hlsl_ir_node *add_is_matrix_originally_row_major_check(
+        struct hlsl_ctx *ctx, struct hlsl_block *block, struct hlsl_ir_node *instr)
+{
+    struct hlsl_ir_node *idx, *row, *check, *and = NULL;
+
+    VKD3D_ASSERT(instr->data_type->class == HLSL_CLASS_MATRIX);
+
+    for (size_t i = 0; i < instr->data_type->e.numeric.dimy; ++i)
+    {
+        idx = hlsl_block_add_uint_constant(ctx, block, i, &instr->loc);
+        row = hlsl_block_add_index(ctx, block, instr, idx, &instr->loc);
+        check = add_isuniform_expr(ctx, block, row);
+
+        if (!and)
+            and = check;
+        else
+            and = hlsl_block_add_binary_expr(ctx, block, HLSL_OP2_LOGIC_AND, and, check);
+    }
+    return and;
+}
+
 static bool intrinsic_mul(struct hlsl_ctx *ctx,
         const struct parse_initializer *params, const struct vkd3d_shader_location *loc)
 {
     struct hlsl_ir_node *arg1 = params->args[0], *arg2 = params->args[1], *cast1, *cast2;
     enum hlsl_base_type base = expr_common_base_type(arg1->data_type->e.numeric.type, arg2->data_type->e.numeric.type);
     struct hlsl_type *cast_type1 = arg1->data_type, *cast_type2 = arg2->data_type, *matrix_type, *ret_type;
-    unsigned int i, j, k, vect_count = 0;
+    struct hlsl_type *scalar_type = hlsl_get_scalar_type(ctx, base);
+    struct hlsl_ir_node *arg1_rows[VKD3D_VEC4_SIZE] = {0};
+    struct hlsl_ir_node *arg2_cols[VKD3D_VEC4_SIZE] = {0};
+    struct hlsl_ir_node *arg1_col_major = NULL;
+    struct hlsl_ir_node *arg2_row_major = NULL;
+    struct hlsl_ir_node *idx, *load, *or;
+    unsigned int i, j, vect_count = 0;
     struct hlsl_deref var_deref;
-    struct hlsl_ir_node *load;
     struct hlsl_ir_var *var;
+    unsigned int common_dim;
 
     if (arg1->data_type->class == HLSL_CLASS_SCALAR || arg2->data_type->class == HLSL_CLASS_SCALAR)
         return !!add_binary_arithmetic_expr(ctx, params->instrs, HLSL_OP2_MUL, arg1, arg2, loc);
@@ -4532,10 +4589,19 @@ static bool intrinsic_mul(struct hlsl_ctx *ctx,
         vect_count++;
         cast_type1 = hlsl_get_matrix_type(ctx, base, arg1->data_type->e.numeric.dimx, 1);
     }
+    else
+    {
+        cast_type1 = hlsl_get_matrix_type(ctx, base, cast_type1->e.numeric.dimx, cast_type1->e.numeric.dimy);
+    }
+
     if (arg2->data_type->class == HLSL_CLASS_VECTOR)
     {
         vect_count++;
         cast_type2 = hlsl_get_matrix_type(ctx, base, 1, arg2->data_type->e.numeric.dimx);
+    }
+    else
+    {
+        cast_type2 = hlsl_get_matrix_type(ctx, base, cast_type2->e.numeric.dimx, cast_type2->e.numeric.dimy);
     }
 
     matrix_type = hlsl_get_matrix_type(ctx, base, cast_type2->e.numeric.dimx, cast_type1->e.numeric.dimy);
@@ -4557,6 +4623,38 @@ static bool intrinsic_mul(struct hlsl_ctx *ctx,
 
     cast1 = add_implicit_conversion(ctx, params->instrs, arg1, cast_type1, loc);
     cast2 = add_implicit_conversion(ctx, params->instrs, arg2, cast_type2, loc);
+    common_dim = min(cast_type1->e.numeric.dimx, cast_type2->e.numeric.dimy);
+
+    if (arg1->data_type->class == HLSL_CLASS_MATRIX)
+        arg1_col_major = add_is_matrix_originally_col_major_check(ctx, params->instrs, cast1);
+    if (arg2->data_type->class == HLSL_CLASS_MATRIX)
+        arg2_row_major = add_is_matrix_originally_row_major_check(ctx, params->instrs, cast2);
+
+    if (arg1_col_major && arg2_row_major)
+        or = add_binary_expr(ctx, params->instrs, HLSL_OP2_LOGIC_OR, arg1_col_major, arg2_row_major, loc);
+    else if (arg1_col_major)
+        or = arg1_col_major;
+    else if (arg2_row_major)
+        or = arg2_row_major;
+    else
+        or = NULL;
+
+    for (j = 0; j < matrix_type->e.numeric.dimy; ++j)
+    {
+        idx = hlsl_block_add_uint_constant(ctx, params->instrs, j, loc);
+        arg1_rows[j] = hlsl_block_add_index(ctx, params->instrs, cast1, idx, loc);
+        if (common_dim < cast_type1->e.numeric.dimx)
+            arg1_rows[j] = hlsl_block_add_swizzle(ctx, params->instrs,
+                    HLSL_SWIZZLE(X, Y, Z, W), common_dim, arg1_rows[j], loc);
+    }
+    for (i = 0; i < matrix_type->e.numeric.dimx; ++i)
+    {
+        idx = hlsl_block_add_uint_constant(ctx, params->instrs, i, loc);
+        arg2_cols[i] = hlsl_block_add_column_index(ctx, params->instrs, cast2, idx, loc);
+        if (common_dim < cast_type2->e.numeric.dimy)
+            arg2_cols[i] = hlsl_block_add_swizzle(ctx, params->instrs,
+                    HLSL_SWIZZLE(X, Y, Z, W), common_dim, arg2_cols[i], loc);
+    }
 
     if (!(var = hlsl_new_synthetic_var(ctx, "mul", matrix_type, loc)))
         return false;
@@ -4566,33 +4664,23 @@ static bool intrinsic_mul(struct hlsl_ctx *ctx,
     {
         for (j = 0; j < matrix_type->e.numeric.dimy; ++j)
         {
-            struct hlsl_ir_node *instr = NULL;
+            struct hlsl_ir_node *operands[HLSL_MAX_OPERANDS] = {0};
+            struct hlsl_ir_node *dot;
 
-            for (k = 0; k < cast_type1->e.numeric.dimx && k < cast_type2->e.numeric.dimy; ++k)
-            {
-                struct hlsl_ir_node *value1, *value2, *mul;
+            operands[0] = arg1_rows[j];
+            operands[1] = arg2_cols[i];
+            operands[2] = or;
+            VKD3D_ASSERT(operands[0]->data_type->e.numeric.dimx == operands[1]->data_type->e.numeric.dimx);
 
-                value1 = hlsl_add_load_component(ctx, params->instrs,
-                        cast1, j * cast1->data_type->e.numeric.dimx + k, loc);
-                value2 = hlsl_add_load_component(ctx, params->instrs,
-                        cast2, k * cast2->data_type->e.numeric.dimx + i, loc);
-
-                if (!(mul = add_binary_arithmetic_expr(ctx, params->instrs, HLSL_OP2_MUL, value1, value2, loc)))
-                    return false;
-
-                if (instr)
-                {
-                    if (!(instr = add_binary_arithmetic_expr(ctx, params->instrs, HLSL_OP2_ADD, instr, mul, loc)))
-                        return false;
-                }
-                else
-                {
-                    instr = mul;
-                }
-            }
+            if (or)
+                dot = hlsl_block_add_expr(ctx, params->instrs, HLSL_OP3_FRAIL_DOT,
+                        operands, scalar_type, loc);
+            else
+                dot = hlsl_block_add_expr(ctx, params->instrs, HLSL_OP2_DOT,
+                        operands, scalar_type, loc);
 
             hlsl_block_add_store_component(ctx, params->instrs, &var_deref,
-                    j * matrix_type->e.numeric.dimx + i, instr);
+                    j * matrix_type->e.numeric.dimx + i, dot);
         }
     }
 

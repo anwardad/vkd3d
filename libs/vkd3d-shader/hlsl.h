@@ -788,6 +788,7 @@ enum hlsl_ir_expr_op
     HLSL_OP1_MIPS,
     HLSL_OP1_NOISE,
     HLSL_OP1_NEG,
+    HLSL_OP1_ISUNIFORM,      /* Lowered to TRUE or FALSE after copy-propagation. */
     HLSL_OP1_RCP,
     HLSL_OP1_REINTERPRET,
     HLSL_OP1_ROUND,
@@ -827,6 +828,11 @@ enum hlsl_ir_expr_op
     HLSL_OP3_CMP,
     HLSL_OP3_TERNARY,
     HLSL_OP3_MAD,
+    /* FRAIL_DOT(a, b, c) is lowered to 'DOT(a, b)' if 'c' is FALSE, or split
+     * into scalar operations if 'c' is TRUE. The latter is done because in
+     * some mul() cases that involve matrices it is more efficient to perform
+     * MUL/MAD/ADD operations instead, which appear after vectorization. */
+    HLSL_OP3_FRAIL_DOT,
 };
 
 #define HLSL_MAX_OPERANDS 3
@@ -880,6 +886,7 @@ struct hlsl_ir_index
 {
     struct hlsl_ir_node node;
     struct hlsl_src val, idx;
+    bool is_column_index;
 };
 
 /* Reference to a variable, or a part of it (e.g. a vector within a matrix within a struct). */
@@ -1638,6 +1645,8 @@ void hlsl_block_add_if(struct hlsl_ctx *ctx, struct hlsl_block *block,
         struct hlsl_ir_node *condition, struct hlsl_block *then_block, struct hlsl_block *else_block,
         enum hlsl_if_flatten_type flatten_type, bool is_loop_condition, const struct vkd3d_shader_location *loc);
 struct hlsl_ir_node *hlsl_block_add_index(struct hlsl_ctx *ctx, struct hlsl_block *block,
+        struct hlsl_ir_node *val, struct hlsl_ir_node *idx, const struct vkd3d_shader_location *loc);
+struct hlsl_ir_node *hlsl_block_add_column_index(struct hlsl_ctx *ctx, struct hlsl_block *block,
         struct hlsl_ir_node *val, struct hlsl_ir_node *idx, const struct vkd3d_shader_location *loc);
 struct hlsl_ir_node *hlsl_block_add_int_constant(struct hlsl_ctx *ctx, struct hlsl_block *block,
         int32_t n, const struct vkd3d_shader_location *loc);

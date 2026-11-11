@@ -2643,7 +2643,15 @@ bool hlsl_index_is_noncontiguous(struct hlsl_ir_index *index)
 {
     struct hlsl_type *type = index->val.node->data_type;
 
-    return type->class == HLSL_CLASS_MATRIX && !hlsl_type_is_row_major(type);
+    if (index->is_column_index)
+    {
+        VKD3D_ASSERT(type->class == HLSL_CLASS_MATRIX);
+        return hlsl_type_is_row_major(type);
+    }
+    else
+    {
+        return type->class == HLSL_CLASS_MATRIX && !hlsl_type_is_row_major(type);
+    }
 }
 
 bool hlsl_index_is_mips_slice(struct hlsl_ir_index *index)
@@ -2683,10 +2691,12 @@ bool hlsl_index_chain_has_tgsm_access(struct hlsl_ir_index *index)
 }
 
 static struct hlsl_ir_node *hlsl_new_index(struct hlsl_ctx *ctx, struct hlsl_ir_node *val,
-        struct hlsl_ir_node *idx, const struct vkd3d_shader_location *loc)
+        struct hlsl_ir_node *idx, bool is_column_index, const struct vkd3d_shader_location *loc)
 {
     struct hlsl_type *type = val->data_type;
     struct hlsl_ir_index *index;
+
+    VKD3D_ASSERT(!is_column_index || type->class == HLSL_CLASS_MATRIX);
 
     switch (type->class)
     {
@@ -2696,7 +2706,10 @@ static struct hlsl_ir_node *hlsl_new_index(struct hlsl_ctx *ctx, struct hlsl_ir_
             break;
 
         case HLSL_CLASS_MATRIX:
-            type = hlsl_get_vector_type(ctx, type->e.numeric.type, type->e.numeric.dimx);
+            if (is_column_index)
+                type = hlsl_get_vector_type(ctx, type->e.numeric.type, type->e.numeric.dimy);
+            else
+                type = hlsl_get_vector_type(ctx, type->e.numeric.type, type->e.numeric.dimx);
             break;
 
         case HLSL_CLASS_MIPS:
@@ -2710,19 +2723,27 @@ static struct hlsl_ir_node *hlsl_new_index(struct hlsl_ctx *ctx, struct hlsl_ir_
             break;
     }
 
+
     if (!(index = hlsl_alloc(ctx, sizeof(*index))))
         return NULL;
 
     init_node(&index->node, HLSL_IR_INDEX, type, loc);
     hlsl_src_from_node(&index->val, val);
     hlsl_src_from_node(&index->idx, idx);
+    index->is_column_index = is_column_index;
     return &index->node;
 }
 
 struct hlsl_ir_node *hlsl_block_add_index(struct hlsl_ctx *ctx, struct hlsl_block *block,
         struct hlsl_ir_node *val, struct hlsl_ir_node *idx, const struct vkd3d_shader_location *loc)
 {
-    return append_new_instr(ctx, block, hlsl_new_index(ctx, val, idx, loc));
+    return append_new_instr(ctx, block, hlsl_new_index(ctx, val, idx, false, loc));
+}
+
+struct hlsl_ir_node *hlsl_block_add_column_index(struct hlsl_ctx *ctx, struct hlsl_block *block,
+        struct hlsl_ir_node *val, struct hlsl_ir_node *idx, const struct vkd3d_shader_location *loc)
+{
+    return append_new_instr(ctx, block, hlsl_new_index(ctx, val, idx, true, loc));
 }
 
 static struct hlsl_ir_node *hlsl_new_jump(struct hlsl_ctx *ctx, enum hlsl_ir_jump_type type,
@@ -3086,7 +3107,7 @@ static struct hlsl_ir_node *clone_index(struct hlsl_ctx *ctx, struct clone_instr
     struct hlsl_ir_node *dst;
 
     if (!(dst = hlsl_new_index(ctx, map_instr(map, src->val.node), map_instr(map, src->idx.node),
-            &src->node.loc)))
+            src->is_column_index, &src->node.loc)))
         return NULL;
     return dst;
 }
@@ -4047,6 +4068,7 @@ const char *debug_hlsl_expr_op(enum hlsl_ir_expr_op op)
         [HLSL_OP1_LOGIC_NOT]    = "!",
         [HLSL_OP1_MIPS]         = "mips",
         [HLSL_OP1_NEG]          = "-",
+        [HLSL_OP1_ISUNIFORM]    = "isuniform",
         [HLSL_OP1_NOISE]        = "noise",
         [HLSL_OP1_RCP]          = "rcp",
         [HLSL_OP1_REINTERPRET]  = "reinterpret",
@@ -4082,6 +4104,7 @@ const char *debug_hlsl_expr_op(enum hlsl_ir_expr_op op)
         [HLSL_OP3_DP2ADD]      = "dp2add",
         [HLSL_OP3_TERNARY]     = "ternary",
         [HLSL_OP3_MAD]         = "mad",
+        [HLSL_OP3_FRAIL_DOT]   = "frail_dot",
     };
 
     return op_names[op];
@@ -4306,7 +4329,12 @@ static void dump_ir_swizzle(struct vkd3d_string_buffer *buffer, const struct hls
 static void dump_ir_index(struct vkd3d_string_buffer *buffer, const struct hlsl_ir_index *index)
 {
     dump_src(buffer, &index->val);
-    vkd3d_string_buffer_printf(buffer, "[idx:");
+    if (index->val.node->data_type->class == HLSL_CLASS_MATRIX && !index->is_column_index)
+        vkd3d_string_buffer_printf(buffer, "[row:");
+    else if (index->val.node->data_type->class == HLSL_CLASS_MATRIX && index->is_column_index)
+        vkd3d_string_buffer_printf(buffer, "[col:");
+    else
+        vkd3d_string_buffer_printf(buffer, "[idx:");
     dump_src(buffer, &index->idx);
     vkd3d_string_buffer_printf(buffer, "]");
 }
