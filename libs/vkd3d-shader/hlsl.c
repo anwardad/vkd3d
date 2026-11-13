@@ -4939,6 +4939,7 @@ void hlsl_add_function(struct hlsl_ctx *ctx, struct hlsl_scope *scope, char *nam
             return;
         vkd3d_free(name);
         name = internal_name;
+        scope = ctx->globals;
     }
 
     func_entry = rb_get(&scope->functions, name);

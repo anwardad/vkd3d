@@ -660,7 +660,7 @@ struct hlsl_ir_function
 
     const char *name;
     /* Tree containing function definitions, stored as hlsl_ir_function_decl structures, which would
-     *   be more than one in case of function overloading. */
+     *   be more than one in case of function overloading in the same namespace. */
     struct list overloads;
 };
 

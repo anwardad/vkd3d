@@ -26,7 +26,7 @@ float4 main() : sv_target
     return 0;
 }
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 namespace A
 {
     float4 main() : sv_target
@@ -366,7 +366,7 @@ float4 main() : sv_target
 draw quad
 probe (0, 0) f32(1.0, 2.0, 0.0, 0.0)
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 namespace A
 {
     float f()
@@ -389,7 +389,7 @@ float4 main() : sv_target
     return float4(A::f(), 0, 0, 0);
 }
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 namespace A
 {
     float f()
@@ -411,7 +411,7 @@ namespace A
     }
 }
 
-[pixel-shader todo(sm<6)]
+[pixel-shader]
 static const float x = 1;
 
 float f()
@@ -435,10 +435,10 @@ float4 main() : sv_target
 }
 
 [test]
-todo(sm<6) draw quad
+draw quad
 probe (0, 0) f32(1.0, 2.0, 3.0, 4.0)
 
-[pixel-shader todo(sm<6)]
+[pixel-shader]
 namespace A
 {
     float f()
@@ -464,10 +464,10 @@ float4 main() : sv_target
 }
 
 [test]
-todo(sm<6) draw quad
+draw quad
 probe (0, 0) f32(1.0, 2.0, 0.0, 0.0)
 
-[pixel-shader todo(sm<6)]
+[pixel-shader]
 namespace A
 {
     float f(float x, out float y);
@@ -489,7 +489,7 @@ namespace A
 }
 
 [test]
-todo(sm<6) draw quad
+draw quad
 probe (0, 0) f32(1.0, 2.0, 0.0, 0.0)
 
 [pixel-shader todo(sm<6)]
@@ -607,9 +607,9 @@ float4 main() : sv_target
     return A::f();
 }
 
-% A declaration inside a namespace prevent lookup with the same name in upper scopes.
+% A declaration inside a namespace prevents lookup with the same name in upper scopes.
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 float f(float x, float y)
 {
     return 1;
@@ -660,7 +660,7 @@ float4 main() : sv_target
     return A::B::g();
 }
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 float f()
 {
     return 1;
@@ -684,7 +684,7 @@ float4 main() : sv_target
     return A::B::g();
 }
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 float f()
 {
     return 1;
@@ -710,7 +710,7 @@ float4 main() : sv_target
     return A::B::g();
 }
 
-[pixel-shader fail(sm>=6) todo(sm<6)]
+[pixel-shader fail(sm>=6)]
 namespace A
 {
     float f()
@@ -737,10 +737,10 @@ float4 main() : sv_target
 }
 
 [test]
-todo(sm<6) draw quad
+draw quad
 probe (0, 0) f32(1.0, 1.0, 1.0, 1.0)
 
-[pixel-shader todo(sm<6)]
+[pixel-shader]
 float f()
 {
     return 1;
@@ -760,10 +760,10 @@ float4 main() : sv_target
 }
 
 [test]
-todo(sm<6) draw quad
+draw quad
 probe (0, 0) f32(1.0, 1.0, 1.0, 1.0)
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 namespace A
 {
     float f()
@@ -790,7 +790,7 @@ float4 main() : sv_target
     return B::g();
 }
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 namespace A
 {
     float f()
@@ -817,7 +817,7 @@ float4 main() : sv_target
     return B::g();
 }
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 namespace A
 {
     float f()
@@ -847,7 +847,7 @@ float4 main() : sv_target
 }
 
 % Intrinsics can't be accessed via the global '::' scope operator.
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 namespace A
 {
     float f()

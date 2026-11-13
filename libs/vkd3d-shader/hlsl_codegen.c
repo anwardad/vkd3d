@@ -9607,6 +9607,8 @@ static void parse_patchconstantfunc_attribute(struct hlsl_ctx *ctx, const struct
         return;
 
     ctx->patch_constant_func = NULL;
+
+    /* TODO: support qualified function names in [patchconstantfunc]. */
     if ((func = hlsl_get_function(ctx->globals, name)))
     {
         /* Pick the last overload with a body. */

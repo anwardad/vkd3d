@@ -2804,7 +2804,7 @@ static void declare_var(struct hlsl_ctx *ctx, struct parse_variable_def *v)
             check_invalid_object_fields(ctx, var);
         }
 
-        if ((func = hlsl_get_first_func_decl(ctx->globals, var->name)))
+        if ((func = hlsl_get_first_func_decl(ctx->cur_scope, var->name)))
         {
             hlsl_error(ctx, &var->loc, VKD3D_SHADER_ERROR_HLSL_REDEFINED,
                     "'%s' is already defined as a function.", var->name);
@@ -5934,15 +5934,9 @@ static struct hlsl_block *add_call(struct hlsl_ctx *ctx, const struct hlsl_ident
         struct parse_initializer *args, const struct vkd3d_shader_location *loc)
 {
     const struct intrinsic_function *intrinsic;
+    struct hlsl_ir_function *func = NULL;
     const char *name = identifier->name;
     struct hlsl_ir_function_decl *decl;
-    struct hlsl_ir_function *func;
-
-    if (hlsl_identifier_is_qualified(identifier))
-    {
-        hlsl_fixme(ctx, loc, "Qualified function calls.");
-        goto fail;
-    }
 
     for (unsigned int i = 0; i < args->args_count; ++i)
     {
@@ -5950,15 +5944,25 @@ static struct hlsl_block *add_call(struct hlsl_ctx *ctx, const struct hlsl_ident
             goto fail;
     }
 
-    func = hlsl_get_function(ctx->globals, name);
+    if (identifier->scope)
+    {
+        if (hlsl_get_var_in_scope(identifier->scope, name))
+        {
+            hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
+                    "\"%s\" is defined as a variable.", identifier->qualified_name);
+            goto fail;
+        }
+        func = hlsl_get_function(identifier->scope, name);
+    }
 
     if ((decl = find_function_call(ctx, func, args, false, loc)))
     {
         if (!add_user_call(ctx, decl, args, loc))
             goto fail;
     }
-    else if ((intrinsic = bsearch(name, intrinsic_functions, ARRAY_SIZE(intrinsic_functions),
-            sizeof(*intrinsic_functions), intrinsic_function_name_compare)))
+    else if (!hlsl_identifier_is_qualified(identifier)
+            && (intrinsic = bsearch(name, intrinsic_functions, ARRAY_SIZE(intrinsic_functions),
+                       sizeof(*intrinsic_functions), intrinsic_function_name_compare)))
     {
         if (intrinsic->param_count >= 0 && args->args_count != intrinsic->param_count)
         {
@@ -5976,13 +5980,15 @@ static struct hlsl_block *add_call(struct hlsl_ctx *ctx, const struct hlsl_ident
     }
     else if (func)
     {
-        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED, "No compatible %u parameter declaration for \"%s\" found.",
-                args->args_count, name);
+        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
+                "No compatible %u parameter declaration for \"%s\" found.",
+                args->args_count, identifier->qualified_name);
         goto fail;
     }
     else
     {
-        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED, "Function \"%s\" is not defined.", name);
+        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
+                "Function \"%s\" is not defined.", identifier->qualified_name);
         goto fail;
     }
     vkd3d_free(args->args);
@@ -8226,15 +8232,6 @@ func_prototype_no_attrs:
             }
             func_name = $3.qualified_name;
 
-            if (upper->namespace)
-            {
-                hlsl_fixme(ctx, &@3, "Functions inside namespaces.");
-                parse_colon_attributes_cleanup(&$7);
-                hlsl_func_parameters_cleanup(&$5);
-                hlsl_identifier_cleanup(&$3);
-                YYABORT;
-            }
-
             /* Functions are unconditionally inlined. */
             modifiers &= ~HLSL_MODIFIER_INLINE;
 
@@ -8248,7 +8245,7 @@ func_prototype_no_attrs:
                 hlsl_identifier_cleanup(&$3);
                 YYABORT;
             }
-            if ((var = hlsl_get_var(ctx->globals, func_name)))
+            if ((var = hlsl_get_var_in_scope(upper, func_name)))
             {
                 hlsl_error(ctx, &@3, VKD3D_SHADER_ERROR_HLSL_REDEFINED,
                         "\"%s\" is already declared as a variable.", func_name);
@@ -8277,7 +8274,7 @@ func_prototype_no_attrs:
                 hlsl_error(ctx, &@5, VKD3D_SHADER_ERROR_HLSL_INVALID_RESERVATION,
                         "packoffset() is not allowed on functions.");
 
-            if (($$.decl = hlsl_get_func_decl(ctx->globals, func_name, &$5)))
+            if (($$.decl = hlsl_get_func_decl(upper, func_name, &$5)))
             {
                 const struct hlsl_func_parameters *params = &$$.decl->parameters;
                 size_t i;
@@ -8371,7 +8368,7 @@ func_prototype_no_attrs:
                     YYABORT;
                 }
 
-                hlsl_add_function(ctx, ctx->globals, func_name, $$.decl);
+                hlsl_add_function(ctx, upper, func_name, $$.decl);
 
                 $$.first = true;
             }
