@@ -524,7 +524,7 @@ static int resolve_identifier(struct hlsl_ctx *ctx, const char *text, struct hls
 
         /* FIXME: Support functions in non-global namespace scopes. */
         if (hlsl_get_var_in_scope(scope, name)
-                || (scope == ctx->globals && hlsl_get_function(ctx, name)))
+                || (scope == ctx->globals && hlsl_get_function(scope, name)))
         {
             ret = VAR_IDENTIFIER;
             break;

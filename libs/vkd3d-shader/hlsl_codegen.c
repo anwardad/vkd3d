@@ -9607,7 +9607,7 @@ static void parse_patchconstantfunc_attribute(struct hlsl_ctx *ctx, const struct
         return;
 
     ctx->patch_constant_func = NULL;
-    if ((func = hlsl_get_function(ctx, name)))
+    if ((func = hlsl_get_function(ctx->globals, name)))
     {
         /* Pick the last overload with a body. */
         LIST_FOR_EACH_ENTRY_REV(decl, &func->overloads, struct hlsl_ir_function_decl, entry)
@@ -17184,7 +17184,10 @@ int hlsl_emit_vsir(struct hlsl_ctx *ctx, const struct vkd3d_shader_compile_info 
 
     if (TRACE_ON())
     {
-        rb_for_each_entry(&ctx->functions, dump_function, ctx);
+        struct hlsl_scope *scope;
+
+        LIST_FOR_EACH_ENTRY(scope, &ctx->scopes, struct hlsl_scope, entry)
+            rb_for_each_entry(&scope->functions, dump_function, ctx);
         hlsl_dump_function(ctx, entry_func, "processed entry point", &body);
         if (profile->type == VKD3D_SHADER_TYPE_HULL)
             hlsl_dump_function(ctx, ctx->patch_constant_func, "processed patch-constant function", &patch_body);

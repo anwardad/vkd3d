@@ -655,7 +655,7 @@ static inline void hlsl_func_parameters_cleanup(struct hlsl_func_parameters *p)
 
 struct hlsl_ir_function
 {
-    /* Item entry in hlsl_ctx.functions */
+    /* Item entry in hlsl_scope.functions. */
     struct rb_entry entry;
 
     const char *name;
@@ -1105,6 +1105,8 @@ struct hlsl_scope
     /* Tree map containing the types declared in this scope, using hlsl_tree.name as key.
      * The types are attached through the hlsl_type.scope_entry fields. */
     struct rb_tree types;
+    /* Tree map containing functions declared in this scope, using hlsl_ir_function.name as key. */
+    struct rb_tree functions;
     /* Scope containing this scope. This value is NULL for the global scope. */
     struct hlsl_scope *upper;
     /* Namespace name of the scope. This value is NULL for ordinary scopes. */
@@ -1231,9 +1233,6 @@ struct hlsl_ctx
      *   fields. */
     struct list types;
     size_t type_count;
-    /* Tree map for the declared functions, using hlsl_ir_function.name as key.
-     * The functions are attached through the hlsl_ir_function.entry fields. */
-    struct rb_tree functions;
     /* Pointer to the current function; changes as the parser reads the code. */
     const struct hlsl_ir_function_decl *cur_function;
 
@@ -1640,7 +1639,7 @@ const char *hlsl_node_type_to_string(enum hlsl_ir_node_type type);
 
 struct hlsl_ir_node *hlsl_add_conditional(struct hlsl_ctx *ctx, struct hlsl_block *block,
         struct hlsl_ir_node *condition, struct hlsl_ir_node *if_true, struct hlsl_ir_node *if_false);
-void hlsl_add_function(struct hlsl_ctx *ctx, char *name, struct hlsl_ir_function_decl *decl);
+void hlsl_add_function(struct hlsl_ctx *ctx, struct hlsl_scope *scope, char *name, struct hlsl_ir_function_decl *decl);
 void hlsl_add_var(struct hlsl_ctx *ctx, struct hlsl_ir_var *decl);
 
 struct hlsl_ir_node *hlsl_block_add_binary_expr(struct hlsl_ctx *ctx, struct hlsl_block *block,
@@ -1751,9 +1750,9 @@ void hlsl_free_state_block_entry(struct hlsl_state_block_entry *state_block_entr
 void hlsl_free_type(struct hlsl_type *type);
 void hlsl_free_var(struct hlsl_ir_var *decl);
 
-struct hlsl_ir_function *hlsl_get_function(struct hlsl_ctx *ctx, const char *name);
-struct hlsl_ir_function_decl *hlsl_get_first_func_decl(struct hlsl_ctx *ctx, const char *name);
-struct hlsl_ir_function_decl *hlsl_get_func_decl(struct hlsl_ctx *ctx, const char *name,
+struct hlsl_ir_function *hlsl_get_function(struct hlsl_scope *scope, const char *name);
+struct hlsl_ir_function_decl *hlsl_get_first_func_decl(struct hlsl_scope *scope, const char *name);
+struct hlsl_ir_function_decl *hlsl_get_func_decl(struct hlsl_scope *scope, const char *name,
         const struct hlsl_func_parameters *parameters);
 const struct hlsl_profile_info *hlsl_get_target_info(const char *target);
 struct hlsl_type *hlsl_get_type(struct hlsl_scope *scope, const char *name, bool recursive, bool case_insensitive);
