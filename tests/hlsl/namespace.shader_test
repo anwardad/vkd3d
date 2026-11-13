@@ -492,7 +492,7 @@ namespace A
 draw quad
 probe (0, 0) f32(1.0, 2.0, 0.0, 0.0)
 
-[pixel-shader todo(sm<6)]
+[pixel-shader]
 namespace A
 {
     namespace B
@@ -520,10 +520,10 @@ float ::A::B::g()
 }
 
 [test]
-todo(sm<6) draw quad
+draw quad
 probe (0, 0) f32(1.0, 2.0, 0.0, 0.0)
 
-[pixel-shader todo(sm<6)]
+[pixel-shader]
 namespace A
 {
     namespace B
@@ -546,11 +546,11 @@ namespace A
 }
 
 [test]
-todo(sm<6) draw quad
+draw quad
 probe (0, 0) f32(1.0, 1.0, 1.0, 1.0)
 
-% Qualified prototype redcleration is not allowed for SM < 6.
-[pixel-shader fail(sm<6) todo(sm<6)]
+% Qualified prototype redeclaration is not allowed for SM < 6.
+[pixel-shader fail(sm<6)]
 namespace A
 {
     namespace B
@@ -572,7 +572,7 @@ float4 main() : sv_target
 }
 
 % Qualified function definition without a declaration in the namespace.
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 namespace A
 {
 }
@@ -587,7 +587,7 @@ float4 main() : sv_target
     return A::f();
 }
 
-[pixel-shader fail todo(sm<6)]
+[pixel-shader fail]
 namespace A
 {
 }
@@ -605,6 +605,23 @@ namespace A
 float4 main() : sv_target
 {
     return A::f();
+}
+
+% Qualified function definition with no matching declaration in the namespace.
+[pixel-shader fail]
+namespace A
+{
+    float f(int x);
+}
+
+float A::f(float x)
+{
+    return 1;
+}
+
+float4 main() : sv_target
+{
+    return A::f(0);
 }
 
 % A declaration inside a namespace prevents lookup with the same name in upper scopes.

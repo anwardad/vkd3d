@@ -3420,7 +3420,7 @@ static int compare_hlsl_types_rb(const void *key, const struct rb_entry *entry)
 
 static int compare_function_rb(const void *key, const struct rb_entry *entry);
 
-static struct hlsl_scope *hlsl_new_scope(struct hlsl_ctx *ctx, struct hlsl_scope *upper)
+struct hlsl_scope *hlsl_new_scope(struct hlsl_ctx *ctx, struct hlsl_scope *upper)
 {
     struct hlsl_scope *scope;
 

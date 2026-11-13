@@ -95,6 +95,9 @@ struct parse_function
     struct hlsl_ir_function_decl *decl;
     struct hlsl_func_parameters parameters;
     struct hlsl_semantic return_semantic;
+    struct vkd3d_shader_location loc;
+    struct hlsl_scope *original_upper_scope;
+    char *qualified_name;
     bool first;
 };
 
@@ -786,6 +789,7 @@ static void parse_function_cleanup(struct parse_function *f)
 {
     hlsl_func_parameters_cleanup(&f->parameters);
     hlsl_cleanup_semantic(&f->return_semantic);
+    vkd3d_free(f->qualified_name);
 }
 
 static void cleanup_parse_initializer(struct parse_initializer *initializer)
@@ -8199,16 +8203,23 @@ func_declaration:
                     }
                 }
             }
-            hlsl_pop_scope(ctx);
+
+            ctx->cur_scope = $1.original_upper_scope;
 
             if (!$1.first)
                 parse_function_cleanup(&$1);
         }
     | func_prototype ';'
         {
-            hlsl_pop_scope(ctx);
+            ctx->cur_scope = $1.original_upper_scope;
+
             if (!$1.first)
+            {
+                if ($1.qualified_name)
+                    hlsl_error(ctx, &$1.loc, VKD3D_SHADER_ERROR_HLSL_REDEFINED,
+                            "Qualified function \"%s\" cannot be redeclared.", $1.qualified_name);
                 parse_function_cleanup(&$1);
+            }
         }
 
 func_prototype_no_attrs:
@@ -8222,15 +8233,29 @@ func_prototype_no_attrs:
             struct hlsl_type *type;
             char *func_name;
 
+            $$.loc = @3;
+            $$.original_upper_scope = upper;
+            $$.qualified_name = NULL;
             if (hlsl_identifier_is_qualified(&$3))
             {
-                hlsl_fixme(ctx, &@3, "Qualified function definitions.");
+                upper = $3.scope;
+                /* If the name doesn't resolve, declare the function in a
+                 * temporary scope so that parsing can continue. */
+                if (!upper && !(upper = hlsl_new_scope(ctx, ctx->cur_scope->upper)))
+                    YYABORT;
+
+                $$.qualified_name = $3.qualified_name;
+                $3.qualified_name = NULL;
+            }
+            if (!(func_name = hlsl_strdup(ctx, $3.name)))
+            {
                 parse_colon_attributes_cleanup(&$7);
                 hlsl_func_parameters_cleanup(&$5);
+                vkd3d_free($$.qualified_name);
                 hlsl_identifier_cleanup(&$3);
                 YYABORT;
             }
-            func_name = $3.qualified_name;
+            hlsl_identifier_cleanup(&$3);
 
             /* Functions are unconditionally inlined. */
             modifiers &= ~HLSL_MODIFIER_INLINE;
@@ -8242,7 +8267,8 @@ func_prototype_no_attrs:
             {
                 parse_colon_attributes_cleanup(&$7);
                 hlsl_func_parameters_cleanup(&$5);
-                hlsl_identifier_cleanup(&$3);
+                vkd3d_free($$.qualified_name);
+                vkd3d_free(func_name);
                 YYABORT;
             }
             if ((var = hlsl_get_var_in_scope(upper, func_name)))
@@ -8295,7 +8321,7 @@ func_prototype_no_attrs:
                             "\"%s\" was previously declared here.", func_name);
                 }
 
-                hlsl_identifier_cleanup(&$3);
+                vkd3d_free(func_name);
 
                 /* We implement function invocation by copying to input
                  * parameters, emitting a HLSL_IR_CALL instruction, then copying
@@ -8347,7 +8373,7 @@ func_prototype_no_attrs:
                     {
                         parse_colon_attributes_cleanup(&$7);
                         hlsl_func_parameters_cleanup(&$5);
-                        hlsl_identifier_cleanup(&$3);
+                        vkd3d_free($$.qualified_name);
                         YYABORT;
                     }
                     vkd3d_free((void *)orig_param->name);
@@ -8360,11 +8386,16 @@ func_prototype_no_attrs:
             }
             else
             {
+                if ($$.qualified_name)
+                    hlsl_error(ctx, &@3, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
+                            "No matching declaration for function \"%s\".", $$.qualified_name);
+
                 if (!($$.decl = hlsl_new_func_decl(ctx, modifiers, type, &$5, &$7.semantic, &@3)))
                 {
                     parse_colon_attributes_cleanup(&$7);
                     hlsl_func_parameters_cleanup(&$5);
-                    hlsl_identifier_cleanup(&$3);
+                    vkd3d_free($$.qualified_name);
+                    vkd3d_free(func_name);
                     YYABORT;
                 }
 
@@ -8373,6 +8404,8 @@ func_prototype_no_attrs:
                 $$.first = true;
             }
 
+            if ($$.qualified_name)
+                ctx->cur_scope->upper = upper;
             ctx->cur_function = $$.decl;
         }
 
