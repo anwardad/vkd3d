@@ -664,8 +664,6 @@ static struct hlsl_type *hlsl_new_type(struct hlsl_ctx *ctx, const char *name, e
 {
     struct hlsl_type *type;
 
-    TRACE("New type %s.\n", name);
-
     if (!(type = hlsl_alloc(ctx, sizeof(*type))))
         return NULL;
     if (!(type->name = hlsl_strdup(ctx, name)))
