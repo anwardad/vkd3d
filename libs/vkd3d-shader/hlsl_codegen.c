@@ -2964,18 +2964,60 @@ static void copy_propagation_trace_record_value(struct hlsl_ctx *ctx,
     ++trace->record_count;
 }
 
-static void copy_propagation_invalidate_variable(struct hlsl_ctx *ctx, struct copy_propagation_var_def *var_def,
-        unsigned int comp, unsigned char writemask, unsigned int time)
+static bool are_constants_equal(struct hlsl_ir_constant *a, unsigned int c_a, struct hlsl_ir_constant *b, unsigned int c_b)
 {
-    unsigned i;
+    if (a->node.data_type->e.numeric.type != b->node.data_type->e.numeric.type)
+        return false;
 
-    TRACE_(copyprop)("Invalidate variable %s[%u]%s.\n", var_def->var->name, comp, debug_hlsl_writemask(writemask));
+    switch (a->node.data_type->e.numeric.type)
+    {
+        case HLSL_TYPE_INT:
+        case HLSL_TYPE_UINT:
+        case HLSL_TYPE_BOOL:
+        case HLSL_TYPE_MIN16UINT:
+            if (a->value.u[c_a].u == b->value.u[c_b].u)
+                return true;
+            return false;
+        case HLSL_TYPE_HALF:
+        case HLSL_TYPE_FLOAT:
+            if (a->value.u[c_a].f == b->value.u[c_b].f)
+                return true;
+            return false;
+        case HLSL_TYPE_DOUBLE:
+            if (a->value.u[c_a].d == b->value.u[c_b].d)
+                return true;
+            return false;
+    }
+
+    vkd3d_unreachable();
+}
+
+static void copy_propagation_invalidate_variable(struct hlsl_ctx *ctx, struct copy_propagation_var_def *var_def,
+        unsigned int comp, const struct hlsl_ir_store *store, unsigned int time)
+{
+    unsigned int i, rhs_comp_count = 0, invalidated = 0;
 
     for (i = 0; i < 4; ++i)
     {
-        if (writemask & (1u << i))
+        if (store->writemask & (1u << i))
         {
             struct copy_propagation_component_trace *trace = &var_def->traces[comp + i];
+
+            rhs_comp_count++;
+
+            if (store->rhs.node->type == HLSL_IR_CONSTANT)
+            {
+                struct copy_propagation_value *val = copy_propagation_get_value_at_time(trace, time);
+
+                /* Don't invalidate if we're storing the same value. */
+                if (val && val->node && val->node->type == HLSL_IR_CONSTANT)
+                {
+                    struct hlsl_ir_constant *c1 = hlsl_ir_constant(store->rhs.node), *c2 = hlsl_ir_constant(val->node);
+
+                    if (are_constants_equal(c1, rhs_comp_count - 1, c2, val->component))
+                        continue;
+                }
+            }
 
             /* Don't add an invalidate record if it is already present. */
             if (trace->record_count && trace->records[trace->record_count - 1].timestamp == time)
@@ -2985,13 +3027,17 @@ static void copy_propagation_invalidate_variable(struct hlsl_ctx *ctx, struct co
             }
 
             copy_propagation_trace_record_value(ctx, trace, NULL, 0, time);
+            invalidated |= 1u << i;
         }
     }
+
+    if (invalidated)
+        TRACE_(copyprop)("Invalidated variable %s[%u]%s.\n", var_def->var->name, comp, debug_hlsl_writemask(invalidated));
 }
 
 static void copy_propagation_invalidate_variable_from_deref_recurse(struct hlsl_ctx *ctx,
         struct copy_propagation_var_def *var_def, const struct hlsl_deref *deref,
-        struct hlsl_type *type, unsigned int depth, unsigned int comp_start, unsigned char writemask,
+        struct hlsl_type *type, unsigned int depth, unsigned int comp_start, const struct hlsl_ir_store *store,
         unsigned int time)
 {
     unsigned int i, subtype_comp_count;
@@ -3000,7 +3046,7 @@ static void copy_propagation_invalidate_variable_from_deref_recurse(struct hlsl_
 
     if (depth == deref->path_len)
     {
-        copy_propagation_invalidate_variable(ctx, var_def, comp_start, writemask, time);
+        copy_propagation_invalidate_variable(ctx, var_def, comp_start, store, time);
         return;
     }
 
@@ -3015,7 +3061,7 @@ static void copy_propagation_invalidate_variable_from_deref_recurse(struct hlsl_
             comp_start += hlsl_type_component_count(type->e.record.fields[i].type);
 
         copy_propagation_invalidate_variable_from_deref_recurse(ctx, var_def, deref, subtype,
-                depth + 1, comp_start, writemask, time);
+                depth + 1, comp_start, store, time);
     }
     else
     {
@@ -3034,14 +3080,14 @@ static void copy_propagation_invalidate_variable_from_deref_recurse(struct hlsl_
                 return;
 
             copy_propagation_invalidate_variable_from_deref_recurse(ctx, var_def, deref, subtype,
-                    depth + 1, comp_start + index * subtype_comp_count, writemask, time);
+                    depth + 1, comp_start + index * subtype_comp_count, store, time);
         }
         else
         {
             for (i = 0; i < hlsl_type_element_count(type); ++i)
             {
                 copy_propagation_invalidate_variable_from_deref_recurse(ctx, var_def, deref, subtype,
-                        depth + 1, comp_start + i * subtype_comp_count, writemask, time);
+                        depth + 1, comp_start + i * subtype_comp_count, store, time);
             }
         }
     }
@@ -3049,10 +3095,10 @@ static void copy_propagation_invalidate_variable_from_deref_recurse(struct hlsl_
 
 static void copy_propagation_invalidate_variable_from_deref(struct hlsl_ctx *ctx,
         struct copy_propagation_var_def *var_def, const struct hlsl_deref *deref,
-        unsigned char writemask, unsigned int time)
+        const struct hlsl_ir_store *store, unsigned int time)
 {
     copy_propagation_invalidate_variable_from_deref_recurse(ctx, var_def, deref, deref->var->data_type,
-            0, 0, writemask, time);
+            0, 0, store, time);
 }
 
 static void copy_propagation_set_value(struct hlsl_ctx *ctx, struct copy_propagation_var_def *var_def,
@@ -3674,7 +3720,7 @@ static void copy_propagation_record_store(struct hlsl_ctx *ctx, struct hlsl_ir_s
     }
     else
     {
-        copy_propagation_invalidate_variable_from_deref(ctx, var_def, lhs, store->writemask,
+        copy_propagation_invalidate_variable_from_deref(ctx, var_def, lhs, store,
                 store->node.index);
     }
 }
@@ -3698,8 +3744,7 @@ static void copy_propagation_invalidate_from_block(struct hlsl_ctx *ctx, struct 
                 if (!(var_def = copy_propagation_create_var_def(ctx, state, var)))
                     continue;
 
-                copy_propagation_invalidate_variable_from_deref(ctx, var_def, lhs, store->writemask, time);
-
+                copy_propagation_invalidate_variable_from_deref(ctx, var_def, lhs, store, time);
                 break;
             }
 
