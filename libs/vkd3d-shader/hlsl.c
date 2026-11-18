@@ -22,6 +22,8 @@
 #include "hlsl.h"
 #include <stdio.h>
 
+VKD3D_DECLARE_DEBUG_CHANNEL(types)
+
 void hlsl_note_(struct hlsl_ctx *ctx, const struct vkd3d_shader_location *loc,
         enum vkd3d_shader_log_level level, const char *function, const char *fmt, ...)
 {
@@ -664,7 +666,7 @@ static struct hlsl_type *hlsl_new_type(struct hlsl_ctx *ctx, const char *name, e
 {
     struct hlsl_type *type;
 
-    TRACE("New type %s.\n", name);
+    TRACE_(types)("New type %s.\n", name);
 
     if (!(type = hlsl_alloc(ctx, sizeof(*type))))
         return NULL;

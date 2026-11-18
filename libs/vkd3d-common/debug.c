@@ -139,7 +139,7 @@ static void vkd3d_debug_channel_init_flags(struct vkd3d_debug_channel *channel, 
     }
 
     if (!strcmp(vkd3d_debug, "trace"))
-        vkd3d_debug = "+all";
+        vkd3d_debug = "+all,trace-copyprop,trace-types";
     else if (!strcmp(vkd3d_debug, "warn"))
         vkd3d_debug = "warn+all";
     else if (!strcmp(vkd3d_debug, "fixme"))

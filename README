@@ -123,7 +123,7 @@ commas or semicolons.
 
    Additionally, the following shorthands are recognised:
 
-       `trace' = `+all'
+       `trace' = `+all,trace-copyprop,trace-types'
        `warn'  = `warn+all'
        `fixme' = `'
        `err'   = `fixme-all'
