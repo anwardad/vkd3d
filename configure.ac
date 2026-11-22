@@ -72,6 +72,8 @@ AS_IF([test "x${GCC}" = "xyes"],
       VKD3D_CHECK_CFLAGS([-Wenum-conversion])
       VKD3D_CHECK_CFLAGS([-Winit-self])
       VKD3D_CHECK_CFLAGS([-Wmissing-prototypes])
+      VKD3D_CHECK_CFLAGS([-Wno-array-bounds])
+      VKD3D_CHECK_CFLAGS([-Wno-stringop-overflow])
       VKD3D_CHECK_CFLAGS([-Wpointer-arith])
       VKD3D_CHECK_CFLAGS([-Wshadow])
       VKD3D_CHECK_CFLAGS([-Wshift-overflow=2])
