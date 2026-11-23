@@ -2964,12 +2964,12 @@ static void copy_propagation_trace_record_value(struct hlsl_ctx *ctx,
     ++trace->record_count;
 }
 
+/* Record that the value of up to 4 components from a variable is no longer
+ * known at the given time. */
 static void copy_propagation_invalidate_variable(struct hlsl_ctx *ctx, struct copy_propagation_var_def *var_def,
         unsigned int comp, unsigned char writemask, unsigned int time)
 {
     unsigned i;
-
-    TRACE_(copyprop)("Invalidate variable %s[%u]%s.\n", var_def->var->name, comp, debug_hlsl_writemask(writemask));
 
     for (i = 0; i < 4; ++i)
     {
@@ -3055,6 +3055,8 @@ static void copy_propagation_invalidate_variable_from_deref(struct hlsl_ctx *ctx
             0, 0, writemask, time);
 }
 
+/* Record a that a value, given by instr, was written on up to 4 components of
+ * the variable at the given time. */
 static void copy_propagation_set_value(struct hlsl_ctx *ctx, struct copy_propagation_var_def *var_def,
         unsigned int comp, unsigned char writemask, struct hlsl_ir_node *instr, unsigned int time)
 {
@@ -3065,9 +3067,6 @@ static void copy_propagation_set_value(struct hlsl_ctx *ctx, struct copy_propaga
         if (writemask & (1u << i))
         {
             struct copy_propagation_component_trace *trace = &var_def->traces[comp + i];
-
-            TRACE_(copyprop)("Variable %s[%u] is written by instruction %p%s.\n",
-                    var_def->var->name, comp + i, instr, debug_hlsl_writemask(1u << i));
 
             copy_propagation_trace_record_value(ctx, trace, instr, j++, time);
         }
@@ -3103,8 +3102,8 @@ static bool copy_propagation_replace_with_single_instr(struct hlsl_ctx *ctx,
         }
         else if (new_instr != value->node)
         {
-            TRACE_(copyprop)("No single source for propagating load from %s[%u-%u]%s\n",
-                    var->name, start, start + count, debug_hlsl_swizzle(swizzle, instr_component_count));
+            /* The value of var[(start)..(start + count)].swizzle doesn't
+             * depend on a single value. */
             return false;
         }
         hlsl_swizzle_set_component(&ret_swizzle, i, value->component);
@@ -3340,11 +3339,9 @@ static bool copy_propagation_replace_with_deref(struct hlsl_ctx *ctx,
         else if (x != idx->src.var)
             goto done;
 
+        /* We skip propagating non-constant derefs for SM1 pixel-shader uniforms. */
         if (hlsl_version_lt(ctx, 4, 0) && x->is_uniform && ctx->profile->type != VKD3D_SHADER_TYPE_VERTEX)
-        {
-            TRACE_(copyprop)("Skipping propagating non-constant deref to SM1 uniform %s.\n", var->name);
             goto done;
-        }
 
         if (i == 0)
         {
@@ -3613,10 +3610,7 @@ static bool copy_propagation_transform_object_load(struct hlsl_ctx *ctx,
      * implementation is complete, even with this restriction.
      */
     if (!load->src.var->is_uniform)
-    {
-        TRACE_(copyprop)("Ignoring load from non-uniform object variable %s\n", load->src.var->name);
         return false;
-    }
 
     hlsl_deref_cleanup(deref);
     hlsl_deref_copy(deref, &load->src, ctx);
