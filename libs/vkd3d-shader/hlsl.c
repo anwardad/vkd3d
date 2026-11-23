@@ -1361,6 +1361,8 @@ bool hlsl_types_are_equal(const struct hlsl_type *t1, const struct hlsl_type *t2
         case HLSL_CLASS_MATRIX:
             if (t1->e.numeric.type != t2->e.numeric.type)
                 return false;
+            if (t1->is_minimum_precision != t2->is_minimum_precision)
+                return false;
             if ((t1->modifiers & HLSL_MODIFIER_ROW_MAJOR)
                     != (t2->modifiers & HLSL_MODIFIER_ROW_MAJOR))
                 return false;
@@ -4323,9 +4325,11 @@ static void dump_ir_interlocked(struct vkd3d_string_buffer *buffer, const struct
         [HLSL_INTERLOCKED_AND] = "and",
         [HLSL_INTERLOCKED_CMP_EXCH] = "cmp_exch",
         [HLSL_INTERLOCKED_EXCH] = "exch",
-        [HLSL_INTERLOCKED_MAX] = "max",
-        [HLSL_INTERLOCKED_MIN] = "min",
+        [HLSL_INTERLOCKED_IMAX] = "imax",
+        [HLSL_INTERLOCKED_IMIN] = "imin",
         [HLSL_INTERLOCKED_OR] = "or",
+        [HLSL_INTERLOCKED_UMAX] = "umax",
+        [HLSL_INTERLOCKED_UMIN] = "umin",
         [HLSL_INTERLOCKED_XOR] = "xor",
     };
 

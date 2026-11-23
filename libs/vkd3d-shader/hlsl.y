@@ -5325,12 +5325,47 @@ static bool intrinsic_GetRenderTargetSampleCount(struct hlsl_ctx *ctx,
     return true;
 }
 
+static struct hlsl_type *get_interlocked_exchange_type(struct hlsl_ctx *ctx, const struct hlsl_type *type)
+{
+    if (!type->is_minimum_precision
+            && (type->e.numeric.type == HLSL_TYPE_INT || type->e.numeric.type == HLSL_TYPE_UINT))
+        return hlsl_get_scalar_type(ctx, type->e.numeric.type);
+
+    return hlsl_get_scalar_type(ctx, HLSL_TYPE_FLOAT);
+}
+
+static void check_interlocked_dst_type(struct hlsl_ctx *ctx, const char *name, const struct hlsl_type *type,
+        enum hlsl_interlocked_op op, const struct vkd3d_shader_location *loc)
+{
+    struct vkd3d_string_buffer *string;
+
+    if (type->class == HLSL_CLASS_SCALAR && !type->is_minimum_precision)
+    {
+        if (type->e.numeric.type == HLSL_TYPE_INT || type->e.numeric.type == HLSL_TYPE_UINT)
+            return;
+
+        /* InterlockedExchange() also allows float/half destinations,
+         * but not double destinations. */
+        if (op == HLSL_INTERLOCKED_EXCH
+                && (type->e.numeric.type == HLSL_TYPE_FLOAT || type->e.numeric.type == HLSL_TYPE_HALF))
+            return;
+    }
+
+    if ((string = hlsl_type_to_string(ctx, type)))
+    {
+        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_INVALID_TYPE,
+                "Unexpected type for argument 0 of '%s': expected %s, but got '%s'.", name,
+                op == HLSL_INTERLOCKED_EXCH ? "'uint', 'int', 'float', or 'half'" : "'uint' or 'int'",
+                string->buffer);
+        hlsl_release_string_buffer(ctx, string);
+    }
+}
+
 static bool intrinsic_interlocked(struct hlsl_ctx *ctx, enum hlsl_interlocked_op op,
         const struct parse_initializer *params, const struct vkd3d_shader_location *loc, const char *name)
 {
     struct hlsl_ir_node *interlocked, *lhs, *val, *cmp_val = NULL, *orig_val = NULL;
     struct hlsl_type *lhs_type, *val_type, *ret_type = NULL;
-    struct vkd3d_string_buffer *string;
     unsigned int writemask, component;
     struct hlsl_deref dst_deref;
     bool matrix_writemask;
@@ -5351,6 +5386,8 @@ static bool intrinsic_interlocked(struct hlsl_ctx *ctx, enum hlsl_interlocked_op
     lhs = params->args[0];
     lhs_type = lhs->data_type;
 
+    check_interlocked_dst_type(ctx, name, lhs_type, op, loc);
+
     if (op == HLSL_INTERLOCKED_CMP_EXCH)
     {
         cmp_val = params->args[1];
@@ -5366,34 +5403,35 @@ static bool intrinsic_interlocked(struct hlsl_ctx *ctx, enum hlsl_interlocked_op
     }
 
     if (orig_val)
-        ret_type = lhs_type;
-
-    if (lhs_type->class != HLSL_CLASS_SCALAR || (lhs_type->e.numeric.type != HLSL_TYPE_UINT
-            && lhs_type->e.numeric.type != HLSL_TYPE_INT))
     {
-        if ((string = hlsl_type_to_string(ctx, lhs_type)))
-        {
-            hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_INVALID_TYPE,
-                    "Unexpected type for argument 0 of '%s': expected 'uint' or 'int', but got '%s'.",
-                    name, string->buffer);
-            hlsl_release_string_buffer(ctx, string);
-        }
-        return false;
+        /* Other than InterlockedExchange(), the original value is returned as int. */
+        if (op == HLSL_INTERLOCKED_EXCH)
+            ret_type = get_interlocked_exchange_type(ctx, orig_val->data_type);
+        else
+            ret_type = hlsl_get_scalar_type(ctx, HLSL_TYPE_INT);
     }
 
     /* Interlocked*() functions always take uint for the value parameters,
      * except for InterlockedMax()/InterlockedMin(). */
-    if (op == HLSL_INTERLOCKED_MAX || op == HLSL_INTERLOCKED_MIN)
+    if (op == HLSL_INTERLOCKED_UMAX || op == HLSL_INTERLOCKED_UMIN)
     {
-        enum hlsl_base_type val_base_type = val->data_type->e.numeric.type;
-
-        /* Floating values are always cast to signed integers. */
-        if (val_base_type == HLSL_TYPE_FLOAT || val_base_type == HLSL_TYPE_HALF || val_base_type == HLSL_TYPE_DOUBLE)
-            val_type = hlsl_get_scalar_type(ctx, HLSL_TYPE_INT);
-        else if (val_base_type != lhs_type->e.numeric.type)
+        if (val->data_type->e.numeric.type == HLSL_TYPE_UINT)
+        {
             val_type = hlsl_get_scalar_type(ctx, HLSL_TYPE_UINT);
+        }
         else
-            val_type = hlsl_get_scalar_type(ctx, val_base_type);
+        {
+            /* For InterlockedMax/Min, values other than uint are always cast to
+             * int first, but the interlocked operation itself is signed only if
+             * the destination type is int as well. */
+            val_type = hlsl_get_scalar_type(ctx, HLSL_TYPE_INT);
+            if (lhs_type->e.numeric.type == HLSL_TYPE_INT)
+                op = op == HLSL_INTERLOCKED_UMAX ? HLSL_INTERLOCKED_IMAX : HLSL_INTERLOCKED_IMIN;
+        }
+    }
+    else if (op == HLSL_INTERLOCKED_EXCH)
+    {
+        val_type = get_interlocked_exchange_type(ctx, val->data_type);
     }
     else
     {
@@ -5410,8 +5448,6 @@ static bool intrinsic_interlocked(struct hlsl_ctx *ctx, enum hlsl_interlocked_op
         return false;
 
     VKD3D_ASSERT(writemask);
-    /* The writemask should be single component. */
-    VKD3D_ASSERT(!(writemask & (writemask - 1)));
 
     component = vkd3d_log2i(writemask);
     if (matrix_writemask)
@@ -5501,13 +5537,13 @@ static bool intrinsic_InterlockedExchange(struct hlsl_ctx *ctx,
 static bool intrinsic_InterlockedMax(struct hlsl_ctx *ctx,
         const struct parse_initializer *params, const struct vkd3d_shader_location *loc)
 {
-    return intrinsic_interlocked(ctx, HLSL_INTERLOCKED_MAX, params, loc, "InterlockedMax");
+    return intrinsic_interlocked(ctx, HLSL_INTERLOCKED_UMAX, params, loc, "InterlockedMax");
 }
 
 static bool intrinsic_InterlockedMin(struct hlsl_ctx *ctx,
         const struct parse_initializer *params, const struct vkd3d_shader_location *loc)
 {
-    return intrinsic_interlocked(ctx, HLSL_INTERLOCKED_MIN, params, loc, "InterlockedMin");
+    return intrinsic_interlocked(ctx, HLSL_INTERLOCKED_UMIN, params, loc, "InterlockedMin");
 }
 
 static bool intrinsic_InterlockedOr(struct hlsl_ctx *ctx,
