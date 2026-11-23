@@ -212,13 +212,13 @@ struct hlsl_type
             unsigned int elements_count;
             enum hlsl_array_type array_type;
         } array;
-        /* Additional information if the class is HLSL_CLASS_TEXTURE or
-         * HLSL_CLASS_UAV. */
+        /* Additional information if type is HLSL_CLASS_TEXTURE, HLSL_CLASS_UAV,
+         * or HLSL_CLASS_CONSTANT_BUFFER. */
         struct
         {
             /* Format of the data contained within the type. */
             struct hlsl_type *format;
-            /* The type is a rasteriser-ordered view. */
+            /* The type is a rasteriser-ordered view. Only used for HLSL_CLASS_UAV. */
             bool rasteriser_ordered;
         } resource;
         /* Additional field to distinguish object types. Currently used only for technique types. */
@@ -447,10 +447,11 @@ struct hlsl_attribute
 #define HLSL_PRIMITIVE_TRIANGLE          0x01000000
 #define HLSL_PRIMITIVE_LINEADJ           0x02000000
 #define HLSL_PRIMITIVE_TRIANGLEADJ       0x04000000
+#define HLSL_MODIFIER_GLOBALLYCOHERENT   0x08000000
 
-#define HLSL_TYPE_MODIFIERS_MASK     (HLSL_MODIFIER_PRECISE | HLSL_MODIFIER_VOLATILE | \
-                                      HLSL_MODIFIER_CONST | HLSL_MODIFIER_ROW_MAJOR | \
-                                      HLSL_MODIFIER_COLUMN_MAJOR | HLSL_MODIFIER_UNORM | HLSL_MODIFIER_SNORM)
+#define HLSL_TYPE_MODIFIERS_MASK (HLSL_MODIFIER_PRECISE | HLSL_MODIFIER_VOLATILE \
+        | HLSL_MODIFIER_CONST | HLSL_MODIFIER_ROW_MAJOR | HLSL_MODIFIER_COLUMN_MAJOR \
+        | HLSL_MODIFIER_UNORM | HLSL_MODIFIER_SNORM | HLSL_MODIFIER_GLOBALLYCOHERENT)
 
 #define HLSL_INTERPOLATION_MODIFIERS_MASK (HLSL_STORAGE_NOINTERPOLATION | HLSL_STORAGE_CENTROID | \
                                            HLSL_STORAGE_NOPERSPECTIVE | HLSL_STORAGE_LINEAR)
