@@ -452,10 +452,10 @@ if(sm>=4) write cbv-0 (0) i32(6)
 draw quad
 probe (0, 0) f32(55.0, 55.0, 55.0, 55.0)
 
-% The compiler detects a limiter variable, allocates it i0, and gets rid of
+% The compiler detects a limiter variable, allocates it in i0, and gets rid of
 % the conditional even if the iterator is a floating point and a member of
 % another variable.
-[pixel shader fail(sm<3) todo(sm<4)]
+[pixel-shader fail(sm<3) todo(sm<4)]
 int limit; // gets i0.
 float c; // gets c0.
 
@@ -694,6 +694,30 @@ if(sm>=4) write cbv-0 (0) i32(30)
 if(sm>=4) write cbv-0 (1) f32(4000.0)
 todo(sm<4) draw quad
 probe (0, 0) f32(4190, 4190, 4190, 20)
+
+% If the fastopt attribute is used, a limiter is never detected.
+[pixel-shader]
+int lim; // gets c0 because its use is not identified as limiter.
+float b; // gets c1.
+
+float4 main() : sv_target
+{
+    float4 sum = 0;
+
+    [fastopt]
+    for (int i = 0; i < lim; ++i)
+        sum += i;
+    return sum + b;
+}
+
+[test]
+if(sm<4) write cbv-f32 (0) f32(28.0)
+if(sm<4) write cbv-f32 (4) f32(3000.0)
+if(sm<4) write cbv-i32 (0) i32(0)
+if(sm>=4) write cbv-0 (0) i32(28)
+if(sm>=4) write cbv-0 (1) f32(3000.0)
+draw quad
+winbug(sm<4) probe (0, 0) f32(3378, 3378, 3378, 3378)
 
 [require]
 options: backcompat
