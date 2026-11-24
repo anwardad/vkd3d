@@ -3486,7 +3486,7 @@ static bool write_acos_or_asin(struct hlsl_ctx *ctx,
     const char *fn_name = asin_mode ? fn_name_asin : fn_name_acos;
 
     arg = intrinsic_float_convert_arg(ctx, params, params->args[0], loc);
-    type = arg->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, arg->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, fn_name, type->name,
@@ -3600,7 +3600,7 @@ static bool write_atan_or_atan2(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(buf = hlsl_get_string_buffer(ctx)))
         return false;
@@ -3801,7 +3801,7 @@ static bool write_cosh_or_sinh(struct hlsl_ctx *ctx,
 
     arg = intrinsic_float_convert_arg(ctx, params, params->args[0], loc);
 
-    type_name = arg->data_type->name;
+    type_name = hlsl_get_builtin_numeric_type(ctx, arg->data_type)->name;
     fn_name = sinh_mode ? fn_name_sinh : fn_name_cosh;
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
@@ -4072,7 +4072,7 @@ static bool intrinsic_dst(struct hlsl_ctx *ctx, const struct parse_initializer *
 
     if (!elementwise_intrinsic_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
     if (!(type->class == HLSL_CLASS_SCALAR
             || (type->class == HLSL_CLASS_VECTOR && type->e.numeric.dimx == 4)))
     {
@@ -4139,7 +4139,7 @@ static bool intrinsic_faceforward(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, type->name, type->name, type->name)))
@@ -4363,7 +4363,7 @@ static bool intrinsic_fwidth(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template, type->name, type->name)))
         return false;
@@ -4580,7 +4580,7 @@ static bool intrinsic_modf(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, type->name, type->name)))
@@ -4801,7 +4801,7 @@ static bool intrinsic_refract(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template, type->name, type->name,
             type->name, type->name, scalar_type->name)))
@@ -4933,7 +4933,7 @@ static bool intrinsic_sincos(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, type->name, type->name)))
@@ -4969,7 +4969,7 @@ static bool intrinsic_smoothstep(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template, type->name, type->name, type->name, type->name, type->name)))
         return false;
@@ -5041,7 +5041,7 @@ static bool intrinsic_tanh(struct hlsl_ctx *ctx,
             "}\n";
 
     arg = intrinsic_float_convert_arg(ctx, params, params->args[0], loc);
-    type = arg->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, arg->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, type->name, type->name)))

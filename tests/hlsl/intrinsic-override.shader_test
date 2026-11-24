@@ -120,7 +120,7 @@ float4 main() : sv_target
 todo(sm<6) draw quad
 probe (0, 0) f32(1.0, 1.2, 8.0, 1.0)
 
-[pixel-shader fail(sm<4) todo(sm>=4 & sm<5)]
+[pixel-shader fail(sm<4)]
 uniform int4 i;
 
 typedef float4 T;
@@ -135,5 +135,5 @@ float4 main() : sv_target
 
 [test]
 write cbv-0 (0) u32(1, 2, 0x00001db4, 0xff900000)
-todo(sm<5) draw quad
+draw quad
 probe (0, 0) f32(0.0, 1.0, 12.0, 22.0)

@@ -16531,6 +16531,7 @@ static struct hlsl_ir_node *lower_find_msb(struct hlsl_ctx *ctx, struct hlsl_ir_
     struct hlsl_ir_node *call, *rhs;
     struct hlsl_ir_expr *expr;
     struct hlsl_ir_var *lhs;
+    struct hlsl_type *type;
     char *body;
 
     /* For positive numbers, find_msb() returns the bit number of the most
@@ -16569,7 +16570,8 @@ static struct hlsl_ir_node *lower_find_msb(struct hlsl_ctx *ctx, struct hlsl_ir_
         return NULL;
 
     rhs = expr->operands[0].node;
-    if (!(body = hlsl_sprintf_alloc(ctx, template, rhs->data_type->name, hlsl_type_component_count(rhs->data_type))))
+    type = hlsl_get_builtin_numeric_type(ctx, rhs->data_type);
+    if (!(body = hlsl_sprintf_alloc(ctx, template, type->name, hlsl_type_component_count(type))))
         return NULL;
     func = hlsl_compile_internal_function(ctx, "find_msb", body);
     vkd3d_free(body);
