@@ -1,4 +1,4 @@
-[pixel shader fail(sm>=6)]
+[pixel-shader fail(sm>=6)]
 
 float2 max(float2 a, float2 b)
 {
@@ -12,9 +12,9 @@ float4 main() : sv_target
 
 [test]
 draw quad
-probe (0, 0) rgba (0.3, 0.3, 0.4, 0.6)
+probe (0, 0) f32(0.3, 0.3, 0.4, 0.6)
 
-[pixel shader fail(sm>=6)]
+[pixel-shader fail(sm>=6)]
 
 float2 max(float2 a, float3 b)
 {
@@ -28,13 +28,13 @@ float4 main() : sv_target
 
 [test]
 draw quad
-probe (0, 0) rgba (0.3, 0.3, 0.3, 0.4)
+probe (0, 0) f32(0.3, 0.3, 0.3, 0.4)
 
 
 [require]
 shader model >= 6.0
 
-[pixel shader]
+[pixel-shader]
 
 float2 max(float2 a, float2 b)
 {
@@ -48,4 +48,92 @@ float4 main() : sv_target
 
 [test]
 draw quad
-probe (0, 0) rgba (0.2, 0.0, 0.3, 0.4)
+probe (0, 0) f32(0.2, 0.0, 0.3, 0.4)
+
+
+[require]
+
+% Overriding builtins does not affect other intrinsics.
+
+[pixel-shader]
+uniform float4 u;
+
+float sqrt(float x)
+{
+    return 100;
+}
+
+typedef uint4 T;
+
+float4 main() : sv_target
+{
+    typedef float T;
+    T a = u.x;
+
+    return float4(2 * asin(a), 0.0, 0.0, 0.0);
+}
+
+[test]
+uniform 0 float4 -1.0 0.0 0.0 0.0
+draw quad
+todo(sm<6) probe (0, 0) f32(-3.1415927, 0.0, 0.0, 0.0) 256
+
+[pixel-shader]
+uniform float4 u;
+
+namespace A
+{
+    float abs(float x)
+    {
+        return 100;
+    }
+
+    float f(float y, float x)
+    {
+        return atan2(y, x);
+    }
+}
+
+float4 main() : sv_target
+{
+    return float4(A::f(u.x, u.y), A::abs(u.y), 0.0, 0.0);
+}
+
+[test]
+uniform 0 float4 0.0 -1.0 0.0 0.0
+draw quad
+todo(sm<6) probe (0, 0) f32(3.1415927, 100.0, 0.0, 0.0) 256
+
+[pixel-shader fail(sm>=6) todo(sm<6)]
+float4 main() : sv_target
+{
+    typedef int float;
+    struct float4
+    {
+        float f;
+    };
+
+    return lit(1.2, 2.0, 3.0);
+}
+
+[test]
+todo(sm<6) draw quad
+probe (0, 0) f32(1.0, 1.2, 8.0, 1.0)
+
+[pixel-shader fail(sm<4) todo(sm>=4 & sm<5)]
+uniform int4 i;
+
+typedef float4 T;
+
+float4 main() : sv_target
+{
+    typedef int4 T;
+    T v = i;
+
+    return firstbithigh(v);
+}
+
+[test]
+write cbv-0 (0) u32(1, 2, 0x00001db4, 0xff900000)
+todo(sm<5) draw quad
+probe (0, 0) f32(0.0, 1.0, 12.0, 22.0)
