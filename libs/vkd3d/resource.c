@@ -3255,6 +3255,12 @@ static void vkd3d_create_null_srv(struct d3d12_desc *descriptor,
             vkd3d_desc.layer_count = 6;
             break;
 
+        case D3D12_SRV_DIMENSION_TEXTURECUBEARRAY:
+            vk_image = null_resources->vk_2d_image;
+            vkd3d_desc.view_type = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+            vkd3d_desc.layer_count = 6;
+            break;
+
         default:
             if (device->vk_info.EXT_robustness2)
             {

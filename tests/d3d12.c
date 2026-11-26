@@ -20486,6 +20486,15 @@ static void test_null_srv(void)
         "    float2 p = float2(radians(position.x * 360.0f / 32.0f), radians(position.y * 180.0f / 32.0f));\n"
         "    return t.Sample(s, float3(cos(p.x), sin(p.x), cos(p.y)));\n"
         "}\n";
+    static const char ps_cube_array_sample_code[] =
+        "TextureCubeArray t;\n"
+        "SamplerState s;\n"
+        "\n"
+        "float4 main(float4 position : SV_Position) : SV_Target\n"
+        "{\n"
+        "    float2 p = float2(radians(position.x * 360.0f / 32.0f), radians(position.y * 180.0f / 32.0f));\n"
+        "    return t.Sample(s, float4(cos(p.x), sin(p.x), cos(p.y), 1.0f));\n"
+        "}\n";
     static const char ps_buffer_code[] =
         "ByteAddressBuffer t;\n"
         "\n"
@@ -20624,6 +20633,44 @@ static void test_null_srv(void)
     srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
     srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv_desc.TextureCube.MipLevels = 1;
+    ID3D12Device_CreateShaderResourceView(device, NULL, &srv_desc,
+            ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(heap));
+
+    ID3D12GraphicsCommandList_ClearRenderTargetView(command_list, context.rtv, white, 0, NULL);
+
+    ID3D12GraphicsCommandList_OMSetRenderTargets(command_list, 1, &context.rtv, false, NULL);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(command_list, context.root_signature);
+    ID3D12GraphicsCommandList_SetPipelineState(command_list, context.pipeline_state);
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(command_list, 1, &heap);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(command_list, 0,
+            ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(heap));
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(command_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_RSSetViewports(command_list, 1, &context.viewport);
+    ID3D12GraphicsCommandList_RSSetScissorRects(command_list, 1, &context.scissor_rect);
+    ID3D12GraphicsCommandList_DrawInstanced(command_list, 3, 1, 0, 0);
+
+    transition_sub_resource_state(command_list, context.render_target, 0,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    check_sub_resource_uint(context.render_target, 0, queue, command_list, 0x00000000, 0);
+
+    ID3D12PipelineState_Release(context.pipeline_state);
+    ID3D10Blob_Release(ps);
+
+    /* cube array */
+    ps = compile_shader(ps_cube_array_sample_code, sizeof(ps_cube_array_sample_code) - 1, "ps_5_0");
+    ps_bytecode = shader_bytecode_from_blob(ps);
+    context.pipeline_state = create_pipeline_state(context.device,
+            context.root_signature, context.render_target_desc.Format, NULL, &ps_bytecode, NULL);
+    reset_command_list(command_list, context.allocator);
+    transition_sub_resource_state(command_list, context.render_target, 0,
+            D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+    memset(&srv_desc, 0, sizeof(srv_desc));
+    srv_desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+    srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv_desc.TextureCubeArray.MipLevels = 1;
+    srv_desc.TextureCubeArray.NumCubes = 1;
     ID3D12Device_CreateShaderResourceView(device, NULL, &srv_desc,
             ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(heap));
 
