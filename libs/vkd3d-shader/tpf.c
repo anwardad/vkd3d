@@ -1322,6 +1322,15 @@ static void shader_sm5_read_dcl_function_table(struct vsir_instruction *ins, uin
 static void shader_sm5_read_dcl_interface(struct vsir_instruction *ins, uint32_t opcode,
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *priv)
 {
+    const uint32_t *end = &tokens[token_count];
+
+    if (end - tokens < 3)
+    {
+        WARN("Invalid tokens %p with end %p, need at least 3 tokens.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     ins->declaration.fp.index = *tokens++;
     ins->declaration.fp.body_count = *tokens++;
     ins->declaration.fp.array_size = *tokens >> VKD3D_SM5_FP_ARRAY_SIZE_SHIFT;
