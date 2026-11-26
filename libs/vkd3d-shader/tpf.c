@@ -1291,6 +1291,15 @@ static void shader_sm5_read_fcall(struct vsir_instruction *ins, uint32_t opcode,
 static void shader_sm5_read_dcl_function_body(struct vsir_instruction *ins, uint32_t opcode,
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *priv)
 {
+    const uint32_t *end = &tokens[token_count];
+
+    if (tokens >= end)
+    {
+        WARN("Invalid tokens %p >= end %p.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     ins->declaration.index = *tokens;
 }
 
