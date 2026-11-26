@@ -1449,8 +1449,17 @@ static void shader_sm5_read_dcl_tgsm_raw(struct vsir_instruction *ins, uint32_t 
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *tpf)
 {
     struct vkd3d_shader_tgsm_raw *tgsm = &ins->declaration.tgsm_raw;
+    const uint32_t *end = &tokens[token_count];
 
-    tpf_read_dst_operand(tpf, &tokens, &tokens[token_count], VSIR_DATA_F32, &tgsm->reg);
+    tpf_read_dst_operand(tpf, &tokens, end, VSIR_DATA_F32, &tgsm->reg);
+
+    if (tokens >= end)
+    {
+        WARN("Invalid tokens %p >= end %p.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     tgsm->byte_count = *tokens;
     if (tgsm->byte_count % 4)
         FIXME("Byte count %u is not multiple of 4.\n", tgsm->byte_count);
