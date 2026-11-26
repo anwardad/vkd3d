@@ -895,6 +895,13 @@ static void shader_sm4_read_dcl_resource(struct vsir_instruction *ins, uint32_t 
     tpf_read_dst_operand(tpf, &tokens, end, reg_data_type, &semantic->resource.reg);
     shader_sm4_set_descriptor_register_range(tpf, &semantic->resource.reg.reg, &semantic->resource.range);
 
+    if (tokens >= end)
+    {
+        WARN("Invalid tokens %p >= end %p.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     components = *tokens++;
     for (i = 0; i < VKD3D_VEC4_SIZE; i++)
     {
