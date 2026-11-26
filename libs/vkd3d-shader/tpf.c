@@ -1154,6 +1154,14 @@ static void shader_sm4_read_declaration_count(struct vsir_instruction *ins, uint
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *sm4)
 {
     struct vsir_program *program = sm4->program;
+    const uint32_t *end = &tokens[token_count];
+
+    if (tokens >= end)
+    {
+        WARN("Invalid tokens %p >= end %p.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
 
     ins->declaration.count = *tokens;
     if (opcode == VKD3D_SM4_OP_DCL_TEMPS)
