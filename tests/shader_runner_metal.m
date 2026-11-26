@@ -488,7 +488,10 @@ static struct resource *metal_runner_create_resource(struct shader_runner *r, co
         case RESOURCE_TYPE_DEPTH_STENCIL:
         case RESOURCE_TYPE_TEXTURE:
         case RESOURCE_TYPE_UAV:
-            init_resource_texture(runner, resource, params);
+            if (resource->r.is_raw || resource->r.stride)
+                init_resource_buffer(runner, resource, params);
+            else
+                init_resource_texture(runner, resource, params);
             break;
 
         case RESOURCE_TYPE_VERTEX_BUFFER:
@@ -706,9 +709,10 @@ static bool encode_argument_buffer(struct metal_runner *runner, id<MTLCommandEnc
         for (j = 0; j < descriptor->count; ++j)
         {
             const struct metal_resource *resource = find_resource(runner, descriptor, j);
+            bool is_raw_buffer = resource && (resource->r.is_raw || resource->r.stride);
 
             arg_desc = [MTLArgumentDescriptor argumentDescriptor];
-            arg_desc.dataType = MTLDataTypeTexture;
+            arg_desc.dataType = is_raw_buffer ? MTLDataTypePointer : MTLDataTypeTexture;
             arg_desc.index = [argument_descriptors count];
             arg_desc.access = descriptor->type == VKD3D_SHADER_DESCRIPTOR_TYPE_SRV ?
                     MTLBindingAccessReadOnly : MTLBindingAccessReadWrite;
@@ -765,8 +769,18 @@ static bool encode_argument_buffer(struct metal_runner *runner, id<MTLCommandEnc
 
             if (resource)
             {
-                [encoder setTexture:resource->texture atIndex:index];
-                use_resource(command_encoder, resource->texture, usage);
+                bool is_raw_buffer = resource && (resource->r.is_raw || resource->r.stride);
+
+                if (is_raw_buffer)
+                {
+                    [encoder setBuffer:resource->buffer offset:0 atIndex:index];
+                    use_resource(command_encoder, resource->buffer, usage);
+                }
+                else
+                {
+                    [encoder setTexture:resource->texture atIndex:index];
+                    use_resource(command_encoder, resource->texture, usage);
+                }
             }
 
             ++index;
@@ -1212,6 +1226,9 @@ static struct resource_readback *metal_runner_get_resource_readback(struct shade
     id<MTLBlitCommandEncoder> blit;
     id<MTLTexture> src_texture;
     unsigned int layer, level;
+    bool is_raw_buffer;
+
+    is_raw_buffer = resource && (resource->r.is_raw || resource->r.stride);
 
     if (resource->r.desc.dimension != RESOURCE_DIMENSION_BUFFER
             && resource->r.desc.dimension != RESOURCE_DIMENSION_2D)
@@ -1265,15 +1282,26 @@ static struct resource_readback *metal_runner_get_resource_readback(struct shade
         }
 
         blit = [command_buffer blitCommandEncoder];
-        [blit copyFromTexture:src_texture
-                sourceSlice:layer
-                sourceLevel:level
-                sourceOrigin:MTLOriginMake(0, 0, 0)
-                sourceSize:MTLSizeMake(rb->rb.width, rb->rb.height, rb->rb.depth)
-                toBuffer:rb->buffer
-                destinationOffset:0
-                destinationBytesPerRow:rb->rb.row_pitch
-                destinationBytesPerImage:0];
+        if (is_raw_buffer)
+        {
+            [blit copyFromBuffer:resource->buffer
+                    sourceOffset:0
+                    toBuffer:rb->buffer
+                    destinationOffset:0
+                    size:rb->rb.row_pitch];
+        }
+        else
+        {
+            [blit copyFromTexture:src_texture
+                    sourceSlice:layer
+                    sourceLevel:level
+                    sourceOrigin:MTLOriginMake(0, 0, 0)
+                    sourceSize:MTLSizeMake(rb->rb.width, rb->rb.height, rb->rb.depth)
+                    toBuffer:rb->buffer
+                    destinationOffset:0
+                    destinationBytesPerRow:rb->rb.row_pitch
+                    destinationBytesPerImage:0];
+        }
         [blit synchronizeResource:rb->buffer];
         [blit endEncoding];
 
