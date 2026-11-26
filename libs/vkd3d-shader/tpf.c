@@ -1216,10 +1216,11 @@ static void shader_sm4_read_dcl_input_ps_siv(struct vsir_instruction *ins, uint3
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *tpf)
 {
     struct vsir_dst_operand *dst = &ins->declaration.register_semantic.reg;
+    const uint32_t *end = &tokens[token_count];
     struct vsir_signature_element *e;
 
     ins->flags = (opcode_token & VKD3D_SM4_INTERPOLATION_MODE_MASK) >> VKD3D_SM4_INTERPOLATION_MODE_SHIFT;
-    if (tpf_read_dst_operand(tpf, &tokens, &tokens[token_count], VSIR_DATA_F32, dst))
+    if (tpf_read_dst_operand(tpf, &tokens, end, VSIR_DATA_F32, dst))
     {
         if (!(e = vsir_signature_find_element_for_reg(&tpf->program->input_signature,
                 dst->reg.idx[dst->reg.idx_count - 1].offset, dst->write_mask)))
@@ -1229,6 +1230,14 @@ static void shader_sm4_read_dcl_input_ps_siv(struct vsir_instruction *ins, uint3
         else
             e->interpolation_mode = ins->flags;
     }
+
+    if (tokens >= end)
+    {
+        WARN("Invalid tokens %p >= end %p.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     ins->declaration.register_semantic.sysval_semantic = *tokens;
 }
 
