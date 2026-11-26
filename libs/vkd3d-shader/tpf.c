@@ -1379,6 +1379,15 @@ static void shader_sm5_read_dcl_tessellator_output_primitive(struct vsir_instruc
 static void shader_sm5_read_dcl_hs_max_tessfactor(struct vsir_instruction *ins, uint32_t opcode,
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *priv)
 {
+    const uint32_t *end = &tokens[token_count];
+
+    if (tokens >= end)
+    {
+        WARN("Invalid tokens %p >= end %p.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     ins->declaration.max_tessellation_factor = *(float *)tokens;
 }
 
