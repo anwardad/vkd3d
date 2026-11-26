@@ -1244,6 +1244,15 @@ static void shader_sm4_read_dcl_input_ps_siv(struct vsir_instruction *ins, uint3
 static void shader_sm4_read_dcl_indexable_temp(struct vsir_instruction *ins, uint32_t opcode,
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *priv)
 {
+    const uint32_t *end = &tokens[token_count];
+
+    if (end - tokens < 3)
+    {
+        WARN("Invalid tokens %p with end %p, need at least 3 tokens.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     ins->declaration.indexable_temp.register_idx = *tokens++;
     ins->declaration.indexable_temp.register_size = *tokens++;
     ins->declaration.indexable_temp.alignment = 0;
