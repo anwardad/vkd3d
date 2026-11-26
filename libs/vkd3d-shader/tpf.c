@@ -1395,6 +1395,14 @@ static void shader_sm5_read_dcl_thread_group(struct vsir_instruction *ins, uint3
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *sm4)
 {
     struct vsir_program *program = sm4->program;
+    const uint32_t *end = &tokens[token_count];
+
+    if (end - tokens < 3)
+    {
+        WARN("Invalid tokens %p with end %p, need at least 3 tokens.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
 
     ins->declaration.thread_group_size.x = *tokens++;
     ins->declaration.thread_group_size.y = *tokens++;
