@@ -1179,8 +1179,17 @@ static void shader_sm4_read_declaration_dst(struct vsir_instruction *ins, uint32
 static void shader_sm4_read_declaration_register_semantic(struct vsir_instruction *ins, uint32_t opcode,
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *tpf)
 {
-    tpf_read_dst_operand(tpf, &tokens, &tokens[token_count],
-            VSIR_DATA_F32, &ins->declaration.register_semantic.reg);
+    const uint32_t *end = &tokens[token_count];
+
+    tpf_read_dst_operand(tpf, &tokens, end, VSIR_DATA_F32, &ins->declaration.register_semantic.reg);
+
+    if (tokens >= end)
+    {
+        WARN("Invalid tokens %p >= end %p.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     ins->declaration.register_semantic.sysval_semantic = *tokens;
 }
 
