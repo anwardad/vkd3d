@@ -3240,10 +3240,19 @@ static void vkd3d_create_null_srv(struct d3d12_desc *descriptor,
         case D3D12_SRV_DIMENSION_TEXTURE2D:
             vk_image = null_resources->vk_2d_image;
             vkd3d_desc.view_type = VK_IMAGE_VIEW_TYPE_2D;
+            vkd3d_desc.layer_count = 1;
             break;
+
         case D3D12_SRV_DIMENSION_TEXTURE2DARRAY:
             vk_image = null_resources->vk_2d_image;
             vkd3d_desc.view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            vkd3d_desc.layer_count = 1;
+            break;
+
+        case D3D12_SRV_DIMENSION_TEXTURECUBE:
+            vk_image = null_resources->vk_2d_image;
+            vkd3d_desc.view_type = VK_IMAGE_VIEW_TYPE_CUBE;
+            vkd3d_desc.layer_count = 6;
             break;
 
         default:
@@ -3265,7 +3274,6 @@ static void vkd3d_create_null_srv(struct d3d12_desc *descriptor,
     vkd3d_desc.miplevel_idx = 0;
     vkd3d_desc.miplevel_count = 1;
     vkd3d_desc.layer_idx = 0;
-    vkd3d_desc.layer_count = 1;
     vkd3d_desc.vk_image_aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     vkd3d_desc.components.r = VK_COMPONENT_SWIZZLE_ZERO;
     vkd3d_desc.components.g = VK_COMPONENT_SWIZZLE_ZERO;
@@ -4959,7 +4967,7 @@ HRESULT vkd3d_init_null_resources(struct vkd3d_null_resources *null_resources,
     resource_desc.Alignment = 0;
     resource_desc.Width = 1;
     resource_desc.Height = 1;
-    resource_desc.DepthOrArraySize = 1;
+    resource_desc.DepthOrArraySize = 6;
     resource_desc.MipLevels = 1;
     resource_desc.Format = VKD3D_NULL_VIEW_FORMAT;
     resource_desc.SampleDesc.Count = 1;
