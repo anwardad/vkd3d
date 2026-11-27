@@ -1859,7 +1859,10 @@ static void parse_test_directive(struct shader_runner *runner, const char *line)
         free(params.data);
 
         if (!runner->shader_source[SHADER_TYPE_VS])
+        {
             runner->shader_source[SHADER_TYPE_VS] = strdup(vs_source);
+            runner->default_vs_source = true;
+        }
 
         runner->sample_count = 1;
         for (i = 0; i < runner->resource_count; ++i)
@@ -2579,6 +2582,7 @@ static ID3D10Blob *parse_hex(const char *source)
 
 ID3D10Blob *compile_hlsl(const struct shader_runner *runner, enum shader_type type)
 {
+    PFN_vkd3d_log vkd3d_shader_log_backup = vkd3d_log_noop;
     const char *source = runner->shader_source[type];
     unsigned int options = runner->compile_options;
     ID3D10Blob *blob = NULL, *errors = NULL;
@@ -2593,6 +2597,10 @@ ID3D10Blob *compile_hlsl(const struct shader_runner *runner, enum shader_type ty
         options &= ~D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY;
 
     sprintf(profile, "%s_%s", shader_type_string(type), sm_strings_underscore[runner->shader_model]);
+
+    /* Disable vkd3d-shader traces for the default VS shader. */
+    if (type == SHADER_TYPE_VS && runner->default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
 
     switch (runner->shader_format[type])
     {
@@ -2642,6 +2650,10 @@ ID3D10Blob *compile_hlsl(const struct shader_runner *runner, enum shader_type ty
             trace("%s\n", (char *)ID3D10Blob_GetBufferPointer(errors));
         ID3D10Blob_Release(errors);
     }
+
+    if (type == SHADER_TYPE_VS && runner->default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
+
     return blob;
 }
 
@@ -3210,6 +3222,9 @@ static void run_shader_tests_for_model(struct shader_runner *runner, FILE *f)
                     break;
 
                 case STATE_SHADER:
+                    if (shader_type == SHADER_TYPE_VS)
+                        runner->default_vs_source = false;
+
                     if (!shader_source_len)
                     {
                         free(runner->shader_source[shader_type]);

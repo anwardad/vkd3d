@@ -555,6 +555,7 @@ static bool compile_hlsl_and_scan(struct vulkan_shader_runner *runner, enum shad
 {
     struct vkd3d_shader_parameter_info parameter_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_PARAMETER_INFO};
     struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
+    PFN_vkd3d_log vkd3d_shader_log_backup = vkd3d_log_noop;
     struct vkd3d_shader_parameter1 parameters[1];
     enum vkd3d_result ret;
 
@@ -587,7 +588,17 @@ static bool compile_hlsl_and_scan(struct vulkan_shader_runner *runner, enum shad
 
     runner->signatures[type].type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO;
     runner->signatures[type].next = NULL;
-    if ((ret = vkd3d_shader_scan(&info, NULL)) < 0)
+
+    /* Disable vkd3d-shader traces for the default VS shader. */
+    if (type == SHADER_TYPE_VS && runner->r.default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
+
+    ret = vkd3d_shader_scan(&info, NULL);
+
+    if (type == SHADER_TYPE_VS && runner->r.default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
+
+    if (ret < 0)
     {
         ID3D10Blob_Release(runner->d3d_blobs[type]);
         runner->d3d_blobs[type] = NULL;
@@ -608,6 +619,7 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
     struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
     struct vkd3d_shader_push_constant_buffer push_constants[MAX_UNIFORM_BUFFERS];
     struct vkd3d_shader_resource_binding bindings[MAX_RESOURCES + MAX_SAMPLERS];
+    PFN_vkd3d_log vkd3d_shader_log_backup = vkd3d_log_noop;
     enum vkd3d_shader_spirv_extension spirv_extensions[5];
     struct vkd3d_shader_varying_map varying_map[12];
     struct vkd3d_shader_resource_binding *binding;
@@ -861,7 +873,15 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
     parameter_info.parameter_count = ARRAY_SIZE(parameters);
     parameter_info.parameters = parameters;
 
+    /* Disable vkd3d-shader traces for the default VS shader. */
+    if (type == SHADER_TYPE_VS && runner->r.default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
+
     ret = vkd3d_shader_compile(&info, spirv, &messages);
+
+    if (type == SHADER_TYPE_VS && runner->r.default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
+
     if (messages && vkd3d_test_state.debug_level)
         trace("%s\n", messages);
     vkd3d_shader_free_messages(messages);

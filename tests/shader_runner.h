@@ -298,6 +298,8 @@ struct shader_runner
 
     char *shader_source[SHADER_TYPE_COUNT];
     enum source_format shader_format[SHADER_TYPE_COUNT];
+    bool default_vs_source;
+
     enum shader_model minimum_shader_model;
     enum shader_model maximum_shader_model;
     enum shader_model shader_model;
