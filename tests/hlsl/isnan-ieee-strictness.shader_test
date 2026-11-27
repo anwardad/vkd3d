@@ -98,13 +98,14 @@ float4 main() : sv_target
 write cbv-0 (0) f32(1.0, 1.0, -0.0, 0.0)
 draw quad
 if(sm<4) todo probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
-if(sm>=4) bug(llvmpipe) probe (0, 0) f32(0.0, 0.0, 11.0, 11.0)
-% ^ we get f32(0, 0, 0, 0) on llvmpipe.
+if(sm>=4) bug(llvmpipe) winbug(sm>=6 & !warp) probe (0, 0) f32(0.0, 0.0, 11.0, 11.0)
+% ^ we get f32(0, 0, 0, 0) on llvmpipe, and on SM6 on Windows, on every non-WARP driver tested.
 write cbv-0 (0) f32(inf, -inf, nan, -nan)
 draw quad
 if(sm<4) todo probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
-if(sm>=4) bug(llvmpipe) probe (0, 0) f32(0.0, 0.0, 11.0, 11.0)
-% ^ we get f32(0, 0, 0, 0) on llvmpipe.
+if(sm>=4) bug(llvmpipe) winbug(sm>=6 & !warp) probe (0, 0) f32(0.0, 0.0, 11.0, 11.0)
+% ^ we get f32(0, 0, 0, 0) on llvmpipe, and on SM6 on Windows, on every non-WARP driver tested.
+% Maybe it is usual for drivers to simplify (0.0 / x) as (0.0) regardless of refactoring flags.
 
 [pixel-shader]
 float4 a, b;
