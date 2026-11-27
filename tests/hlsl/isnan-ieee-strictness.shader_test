@@ -98,14 +98,13 @@ float4 main() : sv_target
 write cbv-0 (0) f32(1.0, 1.0, -0.0, 0.0)
 draw quad
 if(sm<4) todo probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
-if(sm>=4) bug(llvmpipe | sm>=6 & amd | sm>=6 & mvk) probe (0, 0) f32(0.0, 0.0, 11.0, 11.0)
-% ^ we get f32(0, 0, 0, 0) on llvmpipe, amd, and mvk, in these cases.
+if(sm>=4) bug(llvmpipe) probe (0, 0) f32(0.0, 0.0, 11.0, 11.0)
+% ^ we get f32(0, 0, 0, 0) on llvmpipe.
 write cbv-0 (0) f32(inf, -inf, nan, -nan)
 draw quad
 if(sm<4) todo probe (0, 0) f32(0.0, 0.0, 0.0, 0.0)
-if(sm>=4) bug(llvmpipe | sm>=6 & amd | sm>=6 & mvk) probe (0, 0) f32(0.0, 0.0, 11.0, 11.0)
-% ^ we get f32(0, 0, 0, 0) on llvmpipe, amd, and mvk, in these cases.
-% Perhaps (0.0 / b) gets simplified to 0.0 in these drivers despite SignedZeroInfNanPreserve.
+if(sm>=4) bug(llvmpipe) probe (0, 0) f32(0.0, 0.0, 11.0, 11.0)
+% ^ we get f32(0, 0, 0, 0) on llvmpipe.
 
 [pixel-shader]
 float4 a, b;
@@ -242,8 +241,7 @@ write cbv-0 (0) f32(0.0, -0.0, 1.0, -1.0)
 write cbv-0 (4) f32(0.0, 0.0, 0.0, 0.0)
 draw quad
 if(sm<4) todo probe (0, 0) f32(0.0, 1.0, 1.0, 1.0)
-if(sm>=4) bug(mvk & sm>=6) probe (0, 0) f32(11.0, 11.0, 11.0, 11.0)
-% ^ we get f32(0, 0, 0, 0) in mvk.
+if(sm>=4) probe (0, 0) f32(11.0, 11.0, 11.0, 11.0)
 
 % With IEEE-strictness trigonometry functions retrieving NaN are expected.
 [pixel-shader]
@@ -260,8 +258,7 @@ float4 main() : sv_target
 write cbv-0 (0) f32(0.0, -0.0, 1.0, -1.0)
 draw quad
 if(sm<4) bug(mvk>=1.4.0) probe (0, 0) f32(1.0, 1.0, 0.0, 0.0)
-if(sm>=4) bug(mvk & sm>=6) probe (0, 0) f32(11.0, 11.0, 0.0, 0.0)
-% ^ we get f32(0, 0, 0, 0) in mvk.
+if(sm>=4) probe (0, 0) f32(11.0, 11.0, 0.0, 0.0)
 
 [pixel-shader]
 float4 a, b;
