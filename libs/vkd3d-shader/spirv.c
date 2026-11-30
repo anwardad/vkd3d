@@ -7277,7 +7277,6 @@ static SpvOp spirv_compiler_map_alu_instruction(const struct vsir_instruction *i
         {VSIR_OP_IREM,       SpvOpSRem},
         {VSIR_OP_ISHL,       SpvOpShiftLeftLogical},
         {VSIR_OP_ISHR,       SpvOpShiftRightArithmetic},
-        {VSIR_OP_ISINF,      SpvOpIsInf},
         {VSIR_OP_ITOD,       SpvOpConvertSToF},
         {VSIR_OP_ITOF,       SpvOpConvertSToF},
         {VSIR_OP_ITOI,       SpvOpSConvert},
@@ -8044,6 +8043,7 @@ static void spirv_compiler_emit_comparison_instruction(struct spirv_compiler *co
         case VSIR_OP_NEU: op = SpvOpFUnordNotEqual; break;
         case VSIR_OP_UGE: op = SpvOpUGreaterThanEqual; break;
         case VSIR_OP_ULT: op = SpvOpULessThan; break;
+        case VSIR_OP_ISINF: op = SpvOpIsInf; break;
         case VSIR_OP_ISNAN: op = SpvOpIsNan; break;
         default:
             spirv_compiler_error(compiler, VKD3D_SHADER_ERROR_SPV_NOT_IMPLEMENTED,
@@ -10234,7 +10234,6 @@ static void spirv_compiler_handle_instruction(struct spirv_compiler *compiler,
         case VSIR_OP_IREM:
         case VSIR_OP_ISHL:
         case VSIR_OP_ISHR:
-        case VSIR_OP_ISINF:
         case VSIR_OP_ITOD:
         case VSIR_OP_ITOF:
         case VSIR_OP_ITOI:
@@ -10332,6 +10331,7 @@ static void spirv_compiler_handle_instruction(struct spirv_compiler *compiler,
         case VSIR_OP_NEU:
         case VSIR_OP_UGE:
         case VSIR_OP_ULT:
+        case VSIR_OP_ISINF:
         case VSIR_OP_ISNAN:
             spirv_compiler_emit_comparison_instruction(compiler, instruction);
             break;
