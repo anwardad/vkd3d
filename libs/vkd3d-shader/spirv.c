@@ -9381,10 +9381,10 @@ static void spirv_compiler_emit_atomic_instruction(struct spirv_compiler *compil
         const struct vsir_instruction *instruction)
 {
     struct vkd3d_spirv_builder *builder = &compiler->spirv_builder;
+    uint32_t dst_type_id, ptr_type_id, type_id, val_id, result_id;
     const struct vsir_src_operand *src = instruction->src;
     const struct vsir_dst_operand *dst = instruction->dst;
     const struct vkd3d_symbol *resource_symbol = NULL;
-    uint32_t ptr_type_id, type_id, val_id, result_id;
     uint32_t coordinate_id, sample_id, pointer_id;
     struct vkd3d_shader_register_info reg_info;
     const struct vsir_dst_operand *resource;
@@ -9502,7 +9502,12 @@ static void spirv_compiler_emit_atomic_instruction(struct spirv_compiler *compil
             op, type_id, operands, i);
 
     if (vsir_opcode_is_imm_atomic(instruction->opcode))
+    {
+        dst_type_id = spirv_get_type_id(compiler, dst->reg.data_type, 1);
+        if (dst_type_id != type_id)
+            result_id = vkd3d_spirv_build_op_bitcast(builder, dst_type_id, result_id);
         spirv_compiler_emit_store_dst(compiler, dst, result_id);
+    }
 }
 
 static void spirv_compiler_emit_bufinfo(struct spirv_compiler *compiler, const struct vsir_instruction *instruction)
