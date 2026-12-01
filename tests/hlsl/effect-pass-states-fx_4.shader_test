@@ -16,7 +16,7 @@ technique10 foo {
 }
 
 % float to uint generates a cast
-[effect todo]
+[effect]
 float stencil = 1.0;
 DepthStencilState depth {
     DepthEnable = TRUE;
@@ -25,5 +25,53 @@ DepthStencilState depth {
 technique10 foo {
     pass p0 {
         SetDepthStencilState(depth, stencil);
+    }
+}
+
+[effect]
+float stencil;
+DepthStencilState depth {
+    DepthEnable = TRUE;
+};
+
+technique10 exprs {
+    pass ABS {
+        SetDepthStencilState(depth, abs(stencil));
+    }
+
+    pass FLOOR {
+        SetDepthStencilState(depth, floor(stencil));
+    }
+
+    pass CEIL {
+        SetDepthStencilState(depth, ceil(stencil));
+    }
+
+    pass MAX {
+        SetDepthStencilState(depth, max(stencil, 0.0));
+    }
+
+    pass MIN {
+        SetDepthStencilState(depth, max(stencil, 1.0));
+    }
+
+    pass ADD {
+        SetDepthStencilState(depth, stencil + 2.0);
+    }
+
+    pass SUB {
+        SetDepthStencilState(depth, stencil - 2.0);
+    }
+
+    pass MUL {
+        SetDepthStencilState(depth, stencil * 2.0);
+    }
+
+    pass DIV {
+        SetDepthStencilState(depth, stencil / 2.0);
+    }
+
+    pass NEG {
+        SetDepthStencilState(depth, -stencil);
     }
 }
