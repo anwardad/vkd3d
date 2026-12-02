@@ -70,6 +70,7 @@ struct vulkan_shader_runner
 
     ID3D10Blob *d3d_blobs[SHADER_TYPE_COUNT];
     struct vkd3d_shader_scan_signature_info signatures[SHADER_TYPE_COUNT];
+    uint32_t signature_valid;
     VkExtent2D rt_size;
 
     struct vulkan_sampler
@@ -577,13 +578,17 @@ static void free_d3d_blobs(struct vulkan_shader_runner *runner)
 
     for (i = 0; i < SHADER_TYPE_COUNT; ++i)
     {
-        if (!runner->d3d_blobs[i])
-            continue;
+        if (runner->signature_valid & (1u << i))
+            vkd3d_shader_free_scan_signature_info(&runner->signatures[i]);
 
-        vkd3d_shader_free_scan_signature_info(&runner->signatures[i]);
-        ID3D10Blob_Release(runner->d3d_blobs[i]);
-        runner->d3d_blobs[i] = NULL;
+        if (runner->d3d_blobs[i])
+        {
+            ID3D10Blob_Release(runner->d3d_blobs[i]);
+            runner->d3d_blobs[i] = NULL;
+        }
     }
+
+    runner->signature_valid = 0;
 }
 
 static void init_compile_options(struct vulkan_shader_runner *runner)
@@ -689,45 +694,7 @@ static void init_parameters(struct vulkan_shader_runner *runner)
             VKD3D_SHADER_PARAMETER_NAME_PROJECTED_TEXTURE_MASK, runner->r.projected_texture_mask);
 }
 
-static bool compile_hlsl_and_scan(struct vulkan_shader_runner *runner, enum shader_type type)
-{
-    struct vkd3d_shader_parameter_info parameter_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_PARAMETER_INFO};
-    struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
-    enum vkd3d_result ret;
-
-    if (!(runner->d3d_blobs[type] = compile_hlsl(&runner->r, type)))
-        return false;
-
-    info.next = &parameter_info;
-    info.source.code = ID3D10Blob_GetBufferPointer(runner->d3d_blobs[type]);
-    info.source.size = ID3D10Blob_GetBufferSize(runner->d3d_blobs[type]);
-    if (runner->r.shader_model < SHADER_MODEL_4_0)
-        info.source_type = VKD3D_SHADER_SOURCE_D3D_BYTECODE;
-    else if (runner->r.minimum_shader_model < SHADER_MODEL_6_0)
-        info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
-    else
-        info.source_type = VKD3D_SHADER_SOURCE_DXBC_DXIL;
-    info.target_type = VKD3D_SHADER_TARGET_SPIRV_BINARY;
-    info.options = runner->compile_options.elements;
-    info.option_count = runner->compile_options.count;
-
-    parameter_info.next = &runner->signatures[type];
-    parameter_info.parameters = runner->parameters.elements;
-    parameter_info.parameter_count = runner->parameters.count;
-
-    runner->signatures[type].type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO;
-    runner->signatures[type].next = NULL;
-    if ((ret = vkd3d_shader_scan(&info, NULL)) < 0)
-    {
-        ID3D10Blob_Release(runner->d3d_blobs[type]);
-        runner->d3d_blobs[type] = NULL;
-        return false;
-    }
-
-    return true;
-}
-
-static bool compile_d3d_code(struct vulkan_shader_runner *runner,
+static bool compile_shader(struct vulkan_shader_runner *runner,
         enum shader_type type, struct vkd3d_shader_code *spirv)
 {
     struct vkd3d_shader_d3dbc_source_info d3dbc_source_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_D3DBC_SOURCE_INFO};
@@ -746,6 +713,9 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
     char *messages;
     int ret;
 
+    if (!(runner->d3d_blobs[type] = compile_hlsl(&runner->r, type)))
+        return false;
+
     info.next = &spirv_info;
     info.source.code = ID3D10Blob_GetBufferPointer(runner->d3d_blobs[type]);
     info.source.size = ID3D10Blob_GetBufferSize(runner->d3d_blobs[type]);
@@ -760,18 +730,7 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
     info.option_count = runner->compile_options.count;
     info.log_level = VKD3D_SHADER_LOG_WARNING;
 
-    if (type == SHADER_TYPE_VS && info.source_type == VKD3D_SHADER_SOURCE_D3D_BYTECODE)
-    {
-        info.next = &varying_map_info;
-
-        varying_map_info.next = &spirv_info;
-        varying_map_info.varying_map = varying_map;
-        vkd3d_shader_build_varying_map(&runner->signatures[SHADER_TYPE_VS].output,
-                &runner->signatures[SHADER_TYPE_PS].input, &varying_map_info.varying_count, varying_map);
-        ok(varying_map_info.varying_count <= ARRAY_SIZE(varying_map),
-                "Got unexpected count %u.\n", varying_map_info.varying_count);
-    }
-    else if (type == SHADER_TYPE_PS && info.source_type == VKD3D_SHADER_SOURCE_D3D_BYTECODE)
+    if (type == SHADER_TYPE_PS && info.source_type == VKD3D_SHADER_SOURCE_D3D_BYTECODE)
     {
         info.next = &d3dbc_source_info;
 
@@ -865,12 +824,44 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
     parameter_info.parameters = runner->parameters.elements;
     parameter_info.parameter_count = runner->parameters.count;
 
+    runner->signatures[type].next = info.next;
+    runner->signatures[type].type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO;
+    info.next = &runner->signatures[type];
+
+    /* For d3dbc shaders we need the vertex shader output signature to build
+     * the varying map. */
+    if (type == SHADER_TYPE_VS && runner->r.shader_model < SHADER_MODEL_4_0)
+    {
+        /* If fragment shader compilation failed, we won't have its input
+         * signature here either. */
+        if (!(runner->signature_valid & (1u << SHADER_TYPE_PS)) || (ret = vkd3d_shader_scan(&info, NULL)) < 0)
+            return false;
+        runner->signature_valid |= (1u << type);
+
+        varying_map_info.next = runner->signatures[type].next;
+        varying_map_info.varying_map = varying_map;
+        info.next = &varying_map_info;
+
+        vkd3d_shader_build_varying_map(&runner->signatures[SHADER_TYPE_VS].output,
+                &runner->signatures[SHADER_TYPE_PS].input, &varying_map_info.varying_count, varying_map);
+        ok(varying_map_info.varying_count <= ARRAY_SIZE(varying_map),
+                "Got unexpected count %u.\n", varying_map_info.varying_count);
+    }
+
     ret = vkd3d_shader_compile(&info, spirv, &messages);
     if (messages && vkd3d_test_state.debug_level)
         trace("%s\n", messages);
     vkd3d_shader_free_messages(messages);
     if (ret)
+    {
+        if (runner->signature_valid & (1u << type))
+        {
+            vkd3d_shader_free_scan_signature_info(&runner->signatures[type]);
+            runner->signature_valid &= ~(1u << type);
+        }
         return false;
+    }
+    runner->signature_valid |= (1u << type);
 
     return true;
 }
@@ -882,7 +873,7 @@ static bool create_shader_stage(struct vulkan_shader_runner *runner,
     const struct vulkan_test_context *context = &runner->context;
     struct vkd3d_shader_code spirv;
 
-    if (!compile_d3d_code(runner, type, &spirv))
+    if (!compile_shader(runner, type, &spirv))
         return false;
 
     memset(stage_info, 0, sizeof(*stage_info));
@@ -1032,26 +1023,11 @@ static VkPipeline create_graphics_pipeline(struct vulkan_shader_runner *runner, 
     init_compile_options(runner);
     init_parameters(runner);
 
-    ret = compile_hlsl_and_scan(runner, SHADER_TYPE_VS);
-    ret &= compile_hlsl_and_scan(runner, SHADER_TYPE_PS);
-    if (runner->r.shader_source[SHADER_TYPE_HS])
-    {
-        ret &= compile_hlsl_and_scan(runner, SHADER_TYPE_HS);
-        ret &= compile_hlsl_and_scan(runner, SHADER_TYPE_DS);
-    }
-    if (runner->r.shader_source[SHADER_TYPE_GS])
-        ret &= compile_hlsl_and_scan(runner, SHADER_TYPE_GS);
-
-    if (!ret)
-    {
-        trace("Failed to compile HLSL shader(s).\n");
-        free_d3d_blobs(runner);
-        return VK_NULL_HANDLE;
-    }
-
     memset(stage_desc, 0, sizeof(stage_desc));
-    ret = create_shader_stage(runner, &stage_desc[stage_count++], SHADER_TYPE_VS, VK_SHADER_STAGE_VERTEX_BIT);
-    ret &= create_shader_stage(runner, &stage_desc[stage_count++], SHADER_TYPE_PS, VK_SHADER_STAGE_FRAGMENT_BIT);
+    /* Create the fragment stage before the vertex stage; for d3dbc shaders we
+     * need the fragment shader input signature to build the varying map. */
+    ret = create_shader_stage(runner, &stage_desc[stage_count++], SHADER_TYPE_PS, VK_SHADER_STAGE_FRAGMENT_BIT);
+    ret &= create_shader_stage(runner, &stage_desc[stage_count++], SHADER_TYPE_VS, VK_SHADER_STAGE_VERTEX_BIT);
 
     if (runner->r.shader_source[SHADER_TYPE_HS])
     {
@@ -1238,13 +1214,6 @@ static VkPipeline create_compute_pipeline(struct vulkan_shader_runner *runner, V
 
     init_compile_options(runner);
     init_parameters(runner);
-
-    ret = compile_hlsl_and_scan(runner, SHADER_TYPE_CS);
-    if (!ret)
-    {
-        trace("Failed to compile HLSL shader.\n");
-        return VK_NULL_HANDLE;
-    }
 
     ret = create_shader_stage(runner, &pipeline_desc.stage, SHADER_TYPE_CS, VK_SHADER_STAGE_COMPUTE_BIT);
     if (!ret)
