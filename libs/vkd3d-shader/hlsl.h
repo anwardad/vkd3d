@@ -1214,6 +1214,9 @@ struct hlsl_ctx
     struct hlsl_scope *globals;
     /* Dummy scope for variables which should never be looked up by name. */
     struct hlsl_scope *dummy_scope;
+    /* Detached scope in which internal functions are compiled. It contains only the builtin
+     * numeric types. */
+    struct hlsl_scope *internal_scope;
     /* List of all the scopes in the program; linked by the hlsl_scope.entry fields. */
     struct list scopes;
 

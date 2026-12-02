@@ -5138,6 +5138,15 @@ static int compare_function_rb(const void *key, const struct rb_entry *entry)
     return strcmp(name, func->name);
 }
 
+static void internal_scope_copy_type(struct rb_entry *entry, void *context)
+{
+    struct hlsl_type *type = RB_ENTRY_VALUE(entry, struct hlsl_type, scope_entry);
+    struct hlsl_ctx *ctx = context;
+
+    if (hlsl_is_numeric_type(type) && (type = hlsl_type_clone(ctx, type, 0, 0)))
+        hlsl_scope_add_type(ctx->internal_scope, type);
+}
+
 static void declare_predefined_types(struct hlsl_ctx *ctx)
 {
     struct vkd3d_string_buffer *name;
@@ -5328,6 +5337,8 @@ static void declare_predefined_types(struct hlsl_ctx *ctx)
         hlsl_scope_add_type(ctx->globals, type);
     }
 
+    rb_for_each_entry(&ctx->globals->types, internal_scope_copy_type, ctx);
+
     hlsl_release_string_buffer(ctx, name);
 }
 
@@ -5392,8 +5403,9 @@ static bool hlsl_ctx_init(struct hlsl_ctx *ctx, struct vkd3d_shader_source_list 
 
     list_init(&ctx->scopes);
 
-    if (!(ctx->dummy_scope = hlsl_new_scope(ctx, NULL)))
+    if (!(ctx->dummy_scope = hlsl_new_scope(ctx, NULL)) || !(ctx->internal_scope = hlsl_new_scope(ctx, NULL)))
     {
+        vkd3d_free(ctx->dummy_scope);
         hlsl_ctx_cleanup_locale(ctx);
         vkd3d_string_buffer_cache_cleanup(&ctx->string_buffers);
         return false;
@@ -5679,6 +5691,7 @@ struct hlsl_ir_function_decl *hlsl_compile_internal_function(struct hlsl_ctx *ct
     struct vkd3d_shader_code code = {.code = hlsl, .size = strlen(hlsl)};
     const char *saved_internal_func_name = ctx->internal_func_name;
     struct vkd3d_shader_location saved_location = ctx->location;
+    struct hlsl_scope *saved_scope = ctx->cur_scope;
     struct vkd3d_string_buffer *internal_name;
     struct hlsl_ir_function_decl *func;
     void *saved_scanner = ctx->scanner;
@@ -5694,9 +5707,9 @@ struct hlsl_ir_function_decl *hlsl_compile_internal_function(struct hlsl_ctx *ct
         return NULL;
     vkd3d_string_buffer_printf(internal_name, "<%s-%u>", name, ctx->internal_name_counter++);
 
-    /* Save and restore everything that matters.
-     * Note that saving the scope stack is hard, and shouldn't be necessary. */
+    /* Save and restore everything that matters. */
 
+    ctx->cur_scope = ctx->internal_scope;
     hlsl_push_scope(ctx);
     ctx->scanner = NULL;
     ctx->internal_func_name = internal_name->buffer;
@@ -5706,7 +5719,7 @@ struct hlsl_ir_function_decl *hlsl_compile_internal_function(struct hlsl_ctx *ct
     ctx->internal_func_name = saved_internal_func_name;
     ctx->cur_function = saved_cur_function;
     ctx->location = saved_location;
-    hlsl_pop_scope(ctx);
+    ctx->cur_scope = saved_scope;
     if (ret)
     {
         ERR("Failed to compile intrinsic, error %u.\n", ret);
