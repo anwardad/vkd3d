@@ -247,6 +247,19 @@ static inline bool compare_u64vec2(const struct u64vec2 *v1, const struct u64vec
             && compare_uint64(v1->y, v2->y, 0);
 }
 
+static inline void vkd3d_log_noop(const char *format, va_list args)
+{
+}
+
+static inline void vkd3d_shader_swap_log_callback(PFN_vkd3d_log *new_value)
+{
+#ifndef _WIN32
+    PFN_vkd3d_log aux = vkd3d_shader_get_log_callback();
+    vkd3d_shader_set_log_callback(*new_value);
+    *new_value = aux;
+#endif
+}
+
 static inline bool compare_vec(const struct vec4 *v1, const struct vec4 *v2,
         unsigned int ulps, unsigned component_count)
 {

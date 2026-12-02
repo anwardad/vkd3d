@@ -884,14 +884,21 @@ static HRESULT create_vkd3d_device(struct vkd3d_instance *instance,
 
 static ID3D12Device *create_device(void)
 {
+    PFN_vkd3d_log vkd3d_shader_log = vkd3d_log_noop;
     struct vkd3d_instance *instance;
     ID3D12Device *device;
     HRESULT hr;
 
     if (SUCCEEDED(hr = create_vkd3d_instance(&instance)))
     {
+        /* While testing, disable vkd3d-shader traces for the shaders created
+         * during device initialization. */
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log);
+
         hr = create_vkd3d_device(instance, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device);
         vkd3d_instance_decref(instance);
+
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log);
     }
 
     return SUCCEEDED(hr) ? device : NULL;
@@ -933,6 +940,7 @@ static bool get_driver_properties(ID3D12Device *device, VkPhysicalDeviceProperti
 static void init_adapter_info(void)
 {
     VkPhysicalDeviceDriverPropertiesKHR driver_properties;
+    PFN_vkd3d_log vkd3d_shader_log = vkd3d_log_noop;
     VkPhysicalDeviceProperties device_properties;
     struct vkd3d_instance *instance;
     ID3D12Device *device;
@@ -953,6 +961,10 @@ LOAD_VK_PFN(vkGetInstanceProcAddr)
     if (FAILED(hr = create_vkd3d_instance(&instance)))
         return;
 
+    /* While testing, disable vkd3d-shader traces for the shaders created
+     * during device initialization. */
+    vkd3d_shader_swap_log_callback(&vkd3d_shader_log);
+
     if (SUCCEEDED(hr = create_vkd3d_device(instance, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device)))
     {
         if (get_driver_properties(device, &device_properties, &driver_properties))
@@ -963,6 +975,8 @@ LOAD_VK_PFN(vkGetInstanceProcAddr)
     }
 
     vkd3d_instance_decref(instance);
+
+    vkd3d_shader_swap_log_callback(&vkd3d_shader_log);
 }
 
 static inline bool is_amd_windows_device(ID3D12Device *device)
