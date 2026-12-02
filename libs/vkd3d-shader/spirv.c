@@ -7277,8 +7277,6 @@ static SpvOp spirv_compiler_map_alu_instruction(const struct vsir_instruction *i
         {VSIR_OP_IREM,       SpvOpSRem},
         {VSIR_OP_ISHL,       SpvOpShiftLeftLogical},
         {VSIR_OP_ISHR,       SpvOpShiftRightArithmetic},
-        {VSIR_OP_ISINF,      SpvOpIsInf},
-        {VSIR_OP_ISNAN,      SpvOpIsNan},
         {VSIR_OP_ITOD,       SpvOpConvertSToF},
         {VSIR_OP_ITOF,       SpvOpConvertSToF},
         {VSIR_OP_ITOI,       SpvOpSConvert},
@@ -8018,11 +8016,11 @@ static void spirv_compiler_emit_comparison_instruction(struct spirv_compiler *co
         const struct vsir_instruction *instruction)
 {
     struct vkd3d_spirv_builder *builder = &compiler->spirv_builder;
+    uint32_t src_ids[SPIRV_MAX_SRC_COUNT], type_id, result_id;
     const struct vsir_src_operand *src = instruction->src;
     const struct vsir_dst_operand *dst = instruction->dst;
-    uint32_t src0_id, src1_id, type_id, result_id;
     uint32_t write_mask = dst->write_mask;
-    unsigned int component_count;
+    unsigned int component_count, i;
     SpvOp op;
 
     switch (instruction->opcode)
@@ -8045,6 +8043,8 @@ static void spirv_compiler_emit_comparison_instruction(struct spirv_compiler *co
         case VSIR_OP_NEU: op = SpvOpFUnordNotEqual; break;
         case VSIR_OP_UGE: op = SpvOpUGreaterThanEqual; break;
         case VSIR_OP_ULT: op = SpvOpULessThan; break;
+        case VSIR_OP_ISINF: op = SpvOpIsInf; break;
+        case VSIR_OP_ISNAN: op = SpvOpIsNan; break;
         default:
             spirv_compiler_error(compiler, VKD3D_SHADER_ERROR_SPV_NOT_IMPLEMENTED,
                     "Unhandled instruction \"%s\" (%#x).",
@@ -8067,12 +8067,12 @@ static void spirv_compiler_emit_comparison_instruction(struct spirv_compiler *co
             break;
     }
 
-    src0_id = spirv_compiler_emit_load_src(compiler, &src[0], write_mask);
-    src1_id = spirv_compiler_emit_load_src(compiler, &src[1], write_mask);
+    for (i = 0; i < instruction->src_count; ++i)
+            src_ids[i] = spirv_compiler_emit_load_src(compiler, &src[i], write_mask);
 
     type_id = spirv_get_type_id(compiler, VSIR_DATA_BOOL, component_count);
-    result_id = vkd3d_spirv_build_op_tr2(builder, &builder->function_stream,
-            op, type_id, src0_id, src1_id);
+    result_id = vkd3d_spirv_build_op_trv(builder, &builder->function_stream,
+            op, type_id, src_ids, instruction->src_count);
 
     if (dst->reg.data_type != VSIR_DATA_BOOL)
         result_id = spirv_compiler_emit_bool_to_int(compiler, component_count, result_id, true);
@@ -10234,8 +10234,6 @@ static void spirv_compiler_handle_instruction(struct spirv_compiler *compiler,
         case VSIR_OP_IREM:
         case VSIR_OP_ISHL:
         case VSIR_OP_ISHR:
-        case VSIR_OP_ISINF:
-        case VSIR_OP_ISNAN:
         case VSIR_OP_ITOD:
         case VSIR_OP_ITOF:
         case VSIR_OP_ITOI:
@@ -10333,6 +10331,8 @@ static void spirv_compiler_handle_instruction(struct spirv_compiler *compiler,
         case VSIR_OP_NEU:
         case VSIR_OP_UGE:
         case VSIR_OP_ULT:
+        case VSIR_OP_ISINF:
+        case VSIR_OP_ISNAN:
             spirv_compiler_emit_comparison_instruction(compiler, instruction);
             break;
         case VSIR_OP_ORD:
