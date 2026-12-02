@@ -4437,7 +4437,17 @@ static int signature_element_register_compare(const void *a, const void *b)
      * into a single register after I/O normalisation, so we order system
      * values after non-system values here, allowing the non-system values to
      * get merged into a single register. */
-    return vkd3d_u32_compare(f->sysval_semantic, e->sysval_semantic);
+    if ((ret = vkd3d_u32_compare(f->sysval_semantic, e->sysval_semantic)))
+        return ret;
+
+    /* When a signature has a (flat) f32 o6.x element and a u32 o6.y element,
+     * those can be merged, and the data type of the resulting element depends
+     * on the order of the original elements. We don't particularly care which
+     * data type we end up with, but we do want those to match between the
+     * output and input signatures of each stage. MoltenVK in particular is
+     * very sensitive to this, and will refuse to create a pipeline with
+     * mismatched data types between stages. */
+    return vkd3d_u32_compare(f->component_type, e->component_type);
 }
 
 static int signature_element_index_compare(const void *a, const void *b)
