@@ -558,8 +558,6 @@ static bool compile_hlsl_and_scan(struct vulkan_shader_runner *runner, enum shad
     struct vkd3d_shader_parameter1 parameters[1];
     enum vkd3d_result ret;
 
-    init_compile_options(runner);
-
     if (!(runner->d3d_blobs[type] = compile_hlsl(&runner->r, type)))
         return false;
 
@@ -616,8 +614,6 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
     unsigned int i;
     char *messages;
     int ret;
-
-    init_compile_options(runner);
 
     info.next = &spirv_info;
     info.source.code = ID3D10Blob_GetBufferPointer(runner->d3d_blobs[type]);
@@ -1025,6 +1021,8 @@ static VkPipeline create_graphics_pipeline(struct vulkan_shader_runner *runner, 
     VkResult vr;
     int ret;
 
+    init_compile_options(runner);
+
     ret = compile_hlsl_and_scan(runner, SHADER_TYPE_VS);
     ret &= compile_hlsl_and_scan(runner, SHADER_TYPE_PS);
     if (runner->r.shader_source[SHADER_TYPE_HS])
@@ -1228,6 +1226,8 @@ static VkPipeline create_compute_pipeline(struct vulkan_shader_runner *runner, V
     VkPipeline pipeline;
     VkResult vr;
     bool ret;
+
+    init_compile_options(runner);
 
     ret = compile_hlsl_and_scan(runner, SHADER_TYPE_CS);
     if (!ret)
