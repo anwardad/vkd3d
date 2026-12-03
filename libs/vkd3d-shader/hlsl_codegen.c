@@ -2170,41 +2170,46 @@ static unsigned int index_instructions(struct hlsl_block *block, unsigned int in
     return index;
 }
 
-struct instr_use_info_entry
+struct downstreaminfo_entry
 {
     struct rb_entry entry;
     struct hlsl_ir_node *instr;
     unsigned int swizzle_users_count;
 };
 
-static int instr_use_info_entry_compare(const void *key, const struct rb_entry *entry)
+static int downstreaminfo_entry_compare(const void *key, const struct rb_entry *entry)
 {
-    struct instr_use_info_entry *info = RB_ENTRY_VALUE(entry, struct instr_use_info_entry, entry);
+    struct downstreaminfo_entry *info = RB_ENTRY_VALUE(entry, struct downstreaminfo_entry, entry);
 
     return vkd3d_ptr_compare(key, info->instr);
 }
 
-static void instr_use_info_entry_destroy(struct rb_entry *entry, void *context)
+static void downstreaminfo_entry_destroy(struct rb_entry *entry, void *context)
 {
-    struct instr_use_info_entry *info = RB_ENTRY_VALUE(entry, struct instr_use_info_entry, entry);
+    struct downstreaminfo_entry *info = RB_ENTRY_VALUE(entry, struct downstreaminfo_entry, entry);
 
     free(info);
 }
 
-static struct instr_use_info_entry *instr_use_info_get(struct rb_tree *tree, struct hlsl_ir_node *instr)
+struct downstreaminfo_state
+{
+    struct rb_tree instr_info;
+};
+
+static struct downstreaminfo_entry *downstreaminfo_get(struct downstreaminfo_state *state, struct hlsl_ir_node *instr)
 {
     struct rb_entry *entry;
 
-    if (!(entry = rb_get(tree, instr)))
+    if (!(entry = rb_get(&state->instr_info, instr)))
         return NULL;
-    return RB_ENTRY_VALUE(entry, struct instr_use_info_entry, entry);
+    return RB_ENTRY_VALUE(entry, struct downstreaminfo_entry, entry);
 }
 
-static bool instr_use_info_visit(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+static bool downstreaminfo_visit(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
 {
-    struct instr_use_info_entry *info;
+    struct downstreaminfo_state *state = context;
+    struct downstreaminfo_entry *info;
     struct hlsl_ir_swizzle *swizzle;
-    struct rb_tree *tree = context;
     int res;
 
     if (instr->type == HLSL_IR_LOAD)
@@ -2213,29 +2218,567 @@ static bool instr_use_info_visit(struct hlsl_ctx *ctx, struct hlsl_ir_node *inst
             return false;
         info->instr = instr;
         info->swizzle_users_count = 0;
-        res = rb_put(tree, instr, &info->entry);
+        res = rb_put(&state->instr_info, instr, &info->entry);
         VKD3D_ASSERT(!res);
     }
 
     if (instr->type == HLSL_IR_SWIZZLE)
     {
         swizzle = hlsl_ir_swizzle(instr);
-        if (!(info = instr_use_info_get(tree, swizzle->val.node)))
+        if (!(info = downstreaminfo_get(state, swizzle->val.node)))
             return false;
         ++info->swizzle_users_count;
     }
     return false;
 }
 
-static void instr_use_info_init(struct hlsl_ctx *ctx, struct rb_tree *tree, struct hlsl_block *block)
+static void downstreaminfo_init(struct hlsl_ctx *ctx, struct downstreaminfo_state *state, struct hlsl_block *block)
 {
-    rb_init(tree, instr_use_info_entry_compare);
-    hlsl_transform_ir(ctx, instr_use_info_visit, block, tree);
+    rb_init(&state->instr_info, downstreaminfo_entry_compare);
+    hlsl_transform_ir(ctx, downstreaminfo_visit, block, state);
 }
 
-static void instr_use_cleanup(struct rb_tree *tree)
+static void downstreaminfo_cleanup(struct downstreaminfo_state *state)
 {
-    rb_destroy(tree, instr_use_info_entry_destroy, NULL);
+    rb_destroy(&state->instr_info, downstreaminfo_entry_destroy, NULL);
+}
+
+struct stores_array
+{
+    struct hlsl_ir_store **elements;
+    size_t count, capacity;
+};
+
+static void stores_array_add(struct hlsl_ctx *ctx, struct stores_array *array, struct hlsl_ir_store *store)
+{
+    if (!hlsl_array_reserve(ctx, (void **)&array->elements,
+            &array->capacity, array->count + 1, sizeof(*array->elements)))
+        return;
+    array->elements[array->count++] = store;
+}
+
+static void stores_array_cleanup(struct stores_array *array)
+{
+    vkd3d_free(array->elements);
+}
+
+static struct hlsl_ir_store *stores_array_find(struct stores_array *array, struct hlsl_ir_store *store)
+{
+    if (!array->elements)
+        return NULL;
+    return bsearch(&store, array->elements, array->count, sizeof(*array->elements), vkd3d_ptrptr_compare);
+}
+
+static void stores_array_sort(struct stores_array *array)
+{
+    if (array->elements)
+        qsort(array->elements, array->count, sizeof(*array->elements), vkd3d_ptrptr_compare);
+}
+
+/*
+ * Upstream info computation.
+ *
+ * This generic procedure aims to initialize an upstreaminfo_state so that, for
+ * every LOAD in a block, we can know the STOREs that can be responsible for the
+ * value of each one of its components at the time it is reached.
+ *
+ * This is done by traversing the instruction block while keeping track of all
+ * the stores that could be responsible for each variable's component value.
+ * Once a LOAD is reached, the stores to the relevant components are registered
+ * on that given LOAD's upstreaminfo_entry.
+ *
+ * For LOADs that are only used through swizzles, we ignore the components that
+ * are not present in these swizzles.
+ */
+struct upstreaminfo_var_def
+{
+    struct rb_entry entry;
+    struct hlsl_ir_var *var;
+    /* For each component, the stores from the current scope that could be
+     * responsible for its current value. */
+    struct upstreaminfo_var_def_component {
+        struct stores_array possible_stores;
+        /* Whether the possible_stores array has a single store and it is certain
+         * that is was hit at the current point in the program. */
+        bool store_is_certain;
+    } components[];
+};
+
+static void upstreaminfo_var_def_record_store(struct hlsl_ctx *ctx, struct upstreaminfo_var_def *var_def,
+        unsigned int component, uint32_t writemask, struct hlsl_ir_store *store, bool certain)
+{
+    struct stores_array *stores;
+    unsigned int i;
+
+    for (i = 0; i < 4; ++i)
+    {
+        if (!(writemask & (1u << i)))
+            continue;
+
+        stores = &var_def->components[component + i].possible_stores;
+        if (certain)
+            stores->count = 0;
+        stores_array_add(ctx, stores, store);
+        var_def->components[component + i].store_is_certain = certain;
+    }
+}
+
+static int upstreaminfo_var_def_entry_compare(const void *key, const struct rb_entry *entry)
+{
+    struct upstreaminfo_var_def *var_def = RB_ENTRY_VALUE(entry, struct upstreaminfo_var_def, entry);
+
+    return vkd3d_ptr_compare(key, var_def->var);
+}
+
+static void upstreaminfo_var_def_entry_destroy(struct rb_entry *entry, void *context)
+{
+    struct upstreaminfo_var_def *var_def = RB_ENTRY_VALUE(entry, struct upstreaminfo_var_def, entry);
+    unsigned int component_count, i;
+
+    component_count = hlsl_type_component_count(var_def->var->data_type);
+    for (i = 0; i < component_count; ++i)
+    {
+        stores_array_cleanup(&var_def->components[i].possible_stores);
+    }
+    vkd3d_free(var_def);
+}
+
+struct upstreaminfo_scope
+{
+    struct rb_tree var_defs;
+};
+
+static void upstreaminfo_scope_init(struct upstreaminfo_scope *scope)
+{
+    rb_init(&scope->var_defs, upstreaminfo_var_def_entry_compare);
+}
+
+static void upstreaminfo_scope_cleanup(struct upstreaminfo_scope *scope)
+{
+    rb_destroy(&scope->var_defs, upstreaminfo_var_def_entry_destroy, NULL);
+}
+
+static struct upstreaminfo_var_def *upstreaminfo_scope_create_var_def(struct hlsl_ctx *ctx,
+        struct upstreaminfo_scope *scope, struct hlsl_ir_var *var)
+{
+    struct upstreaminfo_var_def *var_def;
+    unsigned int component_count;
+    struct rb_entry *entry;
+    int res;
+
+    if ((entry = rb_get(&scope->var_defs, var)))
+        return RB_ENTRY_VALUE(entry, struct upstreaminfo_var_def, entry);
+
+    component_count = hlsl_type_component_count(var->data_type);
+    if (!(var_def = hlsl_alloc(ctx, offsetof(struct upstreaminfo_var_def, components[component_count]))))
+        return NULL;
+    var_def->var = var;
+
+    res = rb_put(&scope->var_defs, var, &var_def->entry);
+    VKD3D_ASSERT(!res);
+
+    return var_def;
+}
+
+struct upstreaminfo_var_def_copy_over_context
+{
+    struct hlsl_ctx *ctx;
+    struct upstreaminfo_scope *dst;
+};
+
+static void upstreaminfo_var_def_entry_copy_over(struct rb_entry *entry, void *context)
+{
+    struct upstreaminfo_var_def *var_def = RB_ENTRY_VALUE(entry, struct upstreaminfo_var_def, entry);
+    struct upstreaminfo_var_def_copy_over_context *copy_ctx = context;
+    struct upstreaminfo_var_def *dst_var_def;
+    struct hlsl_ir_var *var = var_def->var;
+    struct hlsl_ctx *ctx = copy_ctx->ctx;
+    unsigned int component_count, i, j;
+
+    if (!(dst_var_def = upstreaminfo_scope_create_var_def(ctx, copy_ctx->dst, var_def->var)))
+        return;
+
+    component_count = hlsl_type_component_count(var->data_type);
+    for (i = 0; i < component_count; ++i)
+    {
+        struct stores_array *array = &var_def->components[i].possible_stores;
+
+        for (j = 0; j < array->count; ++j)
+        {
+            stores_array_add(ctx, &dst_var_def->components[i].possible_stores, array->elements[j]);
+            dst_var_def->components[i].store_is_certain = false;
+        }
+    }
+}
+
+static void upstreaminfo_scope_copy_over(struct hlsl_ctx *ctx, struct upstreaminfo_scope *dst, struct upstreaminfo_scope *src)
+{
+    struct upstreaminfo_var_def_copy_over_context copy_ctx;
+
+    copy_ctx.ctx = ctx;
+    copy_ctx.dst = dst;
+    rb_for_each_entry(&src->var_defs, upstreaminfo_var_def_entry_copy_over, &copy_ctx);
+}
+
+struct upstreaminfo_scope_stack
+{
+    struct upstreaminfo_scope *elements;
+    size_t count, capacity;
+};
+
+static struct upstreaminfo_scope *upstreaminfo_scope_stack_top(struct upstreaminfo_scope_stack *stack)
+{
+    return &stack->elements[stack->count - 1];
+}
+
+static struct upstreaminfo_scope *upstreaminfo_scope_stack_push(struct hlsl_ctx *ctx, struct upstreaminfo_scope_stack *stack)
+{
+    struct upstreaminfo_scope *scope;
+
+    if (!(hlsl_array_reserve(ctx, (void **)&stack->elements,
+            &stack->capacity, stack->count + 1, sizeof(*stack->elements))))
+        return NULL;
+
+    scope = &stack->elements[stack->count++];
+    upstreaminfo_scope_init(scope);
+
+    return scope;
+}
+
+static void upstreaminfo_scope_stack_pop(struct upstreaminfo_scope_stack *stack)
+{
+    upstreaminfo_scope_cleanup(&stack->elements[--stack->count]);
+}
+
+static void upstreaminfo_scope_stack_cleanup(struct upstreaminfo_scope_stack *stack)
+{
+    while (stack->count)
+    {
+        upstreaminfo_scope_stack_pop(stack);
+    }
+    vkd3d_free(stack->elements);
+}
+
+struct upstreaminfo_entry
+{
+    struct rb_entry entry;
+    struct hlsl_ir_node *instr;
+
+    /* If this instruction is a LOAD, the STOREs that can be responsable for
+     * each one of its component's values. */
+    struct stores_array stores[];
+};
+
+static int upstreaminfo_entry_compare(const void *key, const struct rb_entry *entry)
+{
+    struct upstreaminfo_entry *info = RB_ENTRY_VALUE(entry, struct upstreaminfo_entry, entry);
+
+    return vkd3d_ptr_compare(key, info->instr);
+}
+
+static void upstreaminfo_entry_destroy(struct rb_entry *entry, void *context)
+{
+    struct upstreaminfo_entry *info = RB_ENTRY_VALUE(entry, struct upstreaminfo_entry, entry);
+    unsigned int component_count = hlsl_type_component_count(info->instr->data_type);
+
+    for (unsigned int i = 0; i < component_count; ++i)
+        stores_array_cleanup(&info->stores[i]);
+    free(info);
+}
+
+struct upstreaminfo_state
+{
+    struct upstreaminfo_scope_stack scopes;
+    unsigned int breakable_scopes;
+
+    struct downstreaminfo_state downstream_info;
+
+    /* One upstreaminfo_entry for every LOAD. */
+    struct rb_tree instr_info;
+};
+
+static void upstreaminfo_cleanup(struct upstreaminfo_state *state)
+{
+    upstreaminfo_scope_stack_cleanup(&state->scopes);
+    downstreaminfo_cleanup(&state->downstream_info);
+    rb_destroy(&state->instr_info, upstreaminfo_entry_destroy, NULL);
+}
+
+static struct upstreaminfo_entry *upstreaminfo_get_entry(
+        const struct upstreaminfo_state *state, struct hlsl_ir_node *instr)
+{
+    struct rb_entry *entry;
+
+    if (!(entry = rb_get(&state->instr_info, instr)))
+        return NULL;
+    return RB_ENTRY_VALUE(entry, struct upstreaminfo_entry, entry);
+}
+
+static struct upstreaminfo_entry *upstreaminfo_create_entry(struct hlsl_ctx *ctx,
+        struct upstreaminfo_state *state, struct hlsl_ir_node *instr)
+{
+    unsigned int component_count = hlsl_type_component_count(instr->data_type);
+    struct upstreaminfo_entry *info;
+    int res;
+
+    if ((info = upstreaminfo_get_entry(state, instr)))
+        return info;
+
+    if (!(info = hlsl_alloc(ctx, offsetof(struct upstreaminfo_entry, stores[component_count]))))
+        return NULL;
+    info->instr = instr;
+    res = rb_put(&state->instr_info, instr, &info->entry);
+    VKD3D_ASSERT(!res);
+    return info;
+}
+
+static void upstreaminfo_process_store(struct hlsl_ctx *ctx, struct upstreaminfo_state *state, struct hlsl_ir_store *store)
+{
+    struct upstreaminfo_var_def *var_def;
+    struct hlsl_deref *lhs = &store->lhs;
+    struct hlsl_ir_var *var = lhs->var;
+    unsigned int start, count;
+
+    if (!(var_def = upstreaminfo_scope_create_var_def(ctx, upstreaminfo_scope_stack_top(&state->scopes), var)))
+        return;
+
+    if (hlsl_component_index_range_from_deref(ctx, lhs, &start, &count))
+    {
+        bool certain = !state->breakable_scopes;
+        uint32_t writemask = store->writemask;
+
+        if (!hlsl_is_numeric_type(store->rhs.node->data_type))
+            writemask = VKD3DSP_WRITEMASK_0;
+        upstreaminfo_var_def_record_store(ctx, var_def, start, writemask, store, certain);
+    }
+    else
+    {
+        /* TODO: Only record the store for the components that can be reached by
+         * the deref. */
+        count = hlsl_type_component_count(var->data_type);
+        for (unsigned int i = 0; i < count; ++i)
+            upstreaminfo_var_def_record_store(ctx, var_def, i, VKD3DSP_WRITEMASK_0, store, false);
+    }
+}
+
+static void upstreaminfo_register_component_stores_on_a_load(struct hlsl_ctx *ctx,
+        struct upstreaminfo_state *state, struct hlsl_ir_load *load,
+        unsigned int load_component_index, unsigned int var_component_index)
+{
+    const struct upstreaminfo_var_def_component *var_def_comp;
+    const struct hlsl_ir_var *var = load->src.var;
+    const struct upstreaminfo_var_def *var_def;
+    const struct upstreaminfo_scope *scope;
+    struct upstreaminfo_entry *load_info;
+    struct rb_entry *entry;
+    unsigned int i;
+    int s;
+
+    for (s = state->scopes.count - 1; s >= 0; --s)
+    {
+        scope = &state->scopes.elements[s];
+
+        if (!(entry = rb_get(&scope->var_defs, var)))
+            continue;
+        var_def = RB_ENTRY_VALUE(entry, struct upstreaminfo_var_def, entry);
+        var_def_comp = &var_def->components[var_component_index];
+
+        if (!(load_info = upstreaminfo_create_entry(ctx, state, &load->node)))
+            return;
+        for (i = 0; i < var_def_comp->possible_stores.count; ++i)
+        {
+            stores_array_add(ctx, &load_info->stores[load_component_index], var_def_comp->possible_stores.elements[i]);
+        }
+        if (var_def_comp->store_is_certain)
+            return;
+    }
+}
+
+static void upstreaminfo_process_load(struct hlsl_ctx *ctx,
+        struct upstreaminfo_state *state, struct hlsl_ir_load *load)
+{
+    struct hlsl_ir_var *var = load->src.var;
+    struct downstreaminfo_entry *use_info;
+    unsigned int load_component_count;
+    unsigned int start, count, i, k;
+    unsigned int readmask;
+
+    load_component_count = hlsl_type_component_count(load->node.data_type);
+
+    /* If all the load users are swizzles, we narrow down the components
+     * we care about in this load. */
+    use_info = downstreaminfo_get(&state->downstream_info, &load->node);
+    VKD3D_ASSERT(use_info);
+    if (load->node.data_type->class != HLSL_CLASS_VECTOR)
+    {
+        readmask = 0;
+    }
+    else if (list_count(&load->node.uses) == use_info->swizzle_users_count)
+    {
+        unsigned int swizzle_dimx, swizzle_comp;
+        struct hlsl_ir_swizzle *swizzle;
+        struct hlsl_src *src;
+
+        readmask = 0;
+        LIST_FOR_EACH_ENTRY(src, &load->node.uses, struct hlsl_src, entry)
+        {
+            swizzle = CONTAINING_RECORD(src, struct hlsl_ir_swizzle, val);
+            VKD3D_ASSERT(swizzle->node.type == HLSL_IR_SWIZZLE);
+            swizzle_dimx = swizzle->node.data_type->e.numeric.dimx;
+            for (i = 0; i < swizzle_dimx; ++i)
+            {
+                swizzle_comp = hlsl_swizzle_get_component(swizzle->u.vector, i);
+                readmask |= 1u << swizzle_comp;
+            }
+        }
+    }
+    else
+    {
+        readmask = (1u << load_component_count) - 1u;
+    }
+
+    if (hlsl_component_index_range_from_deref(ctx, &load->src, &start, &count))
+    {
+        VKD3D_ASSERT(load_component_count == count);
+        for (i = 0; i < load_component_count; ++i)
+        {
+            if (!readmask || (readmask & (1u << i)))
+                upstreaminfo_register_component_stores_on_a_load(ctx, state, load, i, start + i);
+        }
+    }
+    else
+    {
+        /* TODO: Instead of registering all the variable's stores, we could
+         * only do it for the components within the relative addressing's
+         * range. */
+        count = hlsl_type_component_count(var->data_type);
+        for (i = 0; i < load_component_count; ++i)
+        {
+            if (!readmask || (readmask & (1u << i)))
+            {
+                for (k = 0; k < count; ++k)
+                    upstreaminfo_register_component_stores_on_a_load(ctx, state, load, i, k);
+            }
+        }
+    }
+}
+
+static void upstreaminfo_process_block(struct hlsl_ctx *ctx,
+        struct upstreaminfo_state *state, struct hlsl_block *block);
+
+static void upstreaminfo_process_if(struct hlsl_ctx *ctx, struct upstreaminfo_state *state,
+        struct hlsl_ir_if *iff)
+{
+    struct upstreaminfo_scope conditional_stores;
+
+    upstreaminfo_scope_init(&conditional_stores);
+
+    for (int t = 0; t < 2; ++t)
+    {
+        if (!upstreaminfo_scope_stack_push(ctx, &state->scopes))
+            return;
+        upstreaminfo_process_block(ctx, state, (t) ? &iff->else_block : &iff->then_block);
+        upstreaminfo_scope_copy_over(ctx, &conditional_stores, upstreaminfo_scope_stack_top(&state->scopes));
+        upstreaminfo_scope_stack_pop(&state->scopes);
+    }
+
+    upstreaminfo_scope_copy_over(ctx, upstreaminfo_scope_stack_top(&state->scopes), &conditional_stores);
+    upstreaminfo_scope_cleanup(&conditional_stores);
+}
+
+static void upstreaminfo_process_loop(struct hlsl_ctx *ctx,
+        struct upstreaminfo_state *state, struct hlsl_ir_loop *loop)
+{
+    ++state->breakable_scopes;
+    /* Go through the loop body twice, to allow loads to register stores that
+     * can appear afterwards in the loop body. */
+    /* It is not necessary to push an additional scope here since the point of
+     * using scopes is so that stores obscure other stores in the same scope,
+     * which we are inhibiting when inside a loop.
+     * TODO: At some point we could allow this but we have to make sure that
+     * there are no CONTINUE or BREAK jumps between the stores. */
+    upstreaminfo_process_block(ctx, state, &loop->body);
+    upstreaminfo_process_block(ctx, state, &loop->body);
+    VKD3D_ASSERT(list_empty(&loop->iter.instrs));
+    --state->breakable_scopes;
+}
+
+static void upstreaminfo_process_switch(struct hlsl_ctx *ctx,
+        struct upstreaminfo_state *state, struct hlsl_ir_switch *s)
+{
+    struct upstreaminfo_scope conditional_stores;
+    struct hlsl_ir_switch_case *c;
+
+    upstreaminfo_scope_init(&conditional_stores);
+
+    /* TODO: Since each switch case might contain arbitrary BREAK jumps, we
+     * inhibit the ability of stores to obscure other stores, and we limit
+     * ourselves to just collect them and register them on the loads. */
+    LIST_FOR_EACH_ENTRY(c, &s->cases, struct hlsl_ir_switch_case, entry)
+    {
+        if (!upstreaminfo_scope_stack_push(ctx, &state->scopes))
+            return;
+        ++state->breakable_scopes;
+        upstreaminfo_process_block(ctx, state, &c->body);
+        upstreaminfo_scope_copy_over(ctx, &conditional_stores, upstreaminfo_scope_stack_top(&state->scopes));
+        --state->breakable_scopes;
+        upstreaminfo_scope_stack_pop(&state->scopes);
+    }
+
+    upstreaminfo_scope_copy_over(ctx, upstreaminfo_scope_stack_top(&state->scopes), &conditional_stores);
+    upstreaminfo_scope_cleanup(&conditional_stores);
+}
+
+static void upstreaminfo_process_block(struct hlsl_ctx *ctx,
+        struct upstreaminfo_state *state, struct hlsl_block *block)
+{
+    struct hlsl_ir_node *instr;
+
+    LIST_FOR_EACH_ENTRY(instr, &block->instrs, struct hlsl_ir_node, entry)
+    {
+        switch (instr->type)
+        {
+            case HLSL_IR_LOAD:
+                upstreaminfo_process_load(ctx, state, hlsl_ir_load(instr));
+                break;
+
+            case HLSL_IR_STORE:
+                upstreaminfo_process_store(ctx, state, hlsl_ir_store(instr));
+                break;
+
+            case HLSL_IR_IF:
+                upstreaminfo_process_if(ctx, state, hlsl_ir_if(instr));
+                break;
+
+            case HLSL_IR_LOOP:
+                upstreaminfo_process_loop(ctx, state, hlsl_ir_loop(instr));
+                break;
+
+            case HLSL_IR_SWITCH:
+                upstreaminfo_process_switch(ctx, state, hlsl_ir_switch(instr));
+                break;
+
+            default:
+                break;
+        }
+    }
+}
+
+static void upstreaminfo_init(struct hlsl_ctx *ctx,
+        struct upstreaminfo_state *state, struct hlsl_block *block)
+{
+    memset(state, 0, sizeof(*state));
+
+    downstreaminfo_init(ctx, &state->downstream_info, block);
+    if (ctx->result)
+        return;
+
+    rb_init(&state->instr_info, upstreaminfo_entry_compare);
+    if (!upstreaminfo_scope_stack_push(ctx, &state->scopes))
+        return;
+    upstreaminfo_process_block(ctx, state, block);
+    if (ctx->result)
+        return;
 }
 
 /*
@@ -2252,456 +2795,62 @@ static void instr_use_cleanup(struct rb_tree *tree)
  * Where the first store(@3) is useless since it is overridden by a second store
  * (@5) before being read (@6).
  */
-
-struct dse_stores_array
-{
-    struct hlsl_ir_store **elements;
-    size_t count, capacity;
-};
-
-static void dse_stores_array_add(struct hlsl_ctx *ctx, struct dse_stores_array *array, struct hlsl_ir_store *store)
-{
-    if (!hlsl_array_reserve(ctx, (void **)&array->elements,
-            &array->capacity, array->count + 1, sizeof(*array->elements)))
-        return;
-    array->elements[array->count++] = store;
-}
-
-static void dse_stores_array_cleanup(struct dse_stores_array *array)
-{
-    vkd3d_free(array->elements);
-}
-
-static struct hlsl_ir_store *dse_stores_array_find(struct dse_stores_array *array, struct hlsl_ir_store *store)
-{
-    return bsearch(&store, array->elements, array->count, sizeof(*array->elements), vkd3d_ptrptr_compare);
-}
-
-static void dse_stores_array_sort(struct dse_stores_array *array)
-{
-    if (array->elements)
-        qsort(array->elements, array->count, sizeof(*array->elements), vkd3d_ptrptr_compare);
-}
-
-struct dse_var_def
-{
-    struct rb_entry entry;
-    struct hlsl_ir_var *var;
-    /* For each component, the stores that could be responsible for its
-     * current value. */
-    struct dse_stores_array possible_stores[];
-};
-
-static void dse_var_def_record_store(struct hlsl_ctx *ctx, struct dse_var_def *var_def,
-        unsigned int component, uint32_t writemask, struct hlsl_ir_store *store, bool flush_others)
-{
-    struct dse_stores_array *stores;
-    unsigned int i;
-
-    for (i = 0; i < 4; ++i)
-    {
-        if (!(writemask & (1u << i)))
-            continue;
-
-        stores = &var_def->possible_stores[component + i];
-        if (flush_others)
-            stores->count = 0;
-        dse_stores_array_add(ctx, stores, store);
-    }
-}
-
-static int dse_var_def_entry_compare(const void *key, const struct rb_entry *entry)
-{
-    struct dse_var_def *var_def = RB_ENTRY_VALUE(entry, struct dse_var_def, entry);
-
-    return vkd3d_ptr_compare(key, var_def->var);
-}
-
-static void dse_var_def_entry_destroy(struct rb_entry *entry, void *context)
-{
-    struct dse_var_def *var_def = RB_ENTRY_VALUE(entry, struct dse_var_def, entry);
-    unsigned int component_count, i;
-
-    component_count = hlsl_type_component_count(var_def->var->data_type);
-    for (i = 0; i < component_count; ++i)
-    {
-        dse_stores_array_cleanup(&var_def->possible_stores[i]);
-    }
-    vkd3d_free(var_def);
-}
-
-struct dse_scope
-{
-    struct rb_tree var_defs;
-};
-
-static void dse_scope_init(struct dse_scope *scope)
-{
-    rb_init(&scope->var_defs, dse_var_def_entry_compare);
-}
-
-static void dse_scope_cleanup(struct dse_scope *scope)
-{
-    rb_destroy(&scope->var_defs, dse_var_def_entry_destroy, NULL);
-}
-
-static struct dse_var_def *dse_scope_create_var_def(struct hlsl_ctx *ctx,
-        struct dse_scope *scope, struct hlsl_ir_var *var)
-{
-    unsigned int component_count;
-    struct dse_var_def *var_def;
-    struct rb_entry *entry;
-    int res;
-
-    if ((entry = rb_get(&scope->var_defs, var)))
-        return RB_ENTRY_VALUE(entry, struct dse_var_def, entry);
-
-    component_count = hlsl_type_component_count(var->data_type);
-    if (!(var_def = hlsl_alloc(ctx, offsetof(struct dse_var_def, possible_stores[component_count]))))
-        return NULL;
-    var_def->var = var;
-
-    res = rb_put(&scope->var_defs, var, &var_def->entry);
-    VKD3D_ASSERT(!res);
-
-    return var_def;
-}
-
-struct dse_var_def_copy_over_context
-{
-    struct hlsl_ctx *ctx;
-    struct dse_scope *dst;
-};
-
-static void dse_var_def_entry_copy_over(struct rb_entry *entry, void *context)
-{
-    struct dse_var_def *var_def = RB_ENTRY_VALUE(entry, struct dse_var_def, entry);
-    struct dse_var_def_copy_over_context *copy_ctx = context;
-    struct hlsl_ir_var *var = var_def->var;
-    struct hlsl_ctx *ctx = copy_ctx->ctx;
-    unsigned int component_count, i, j;
-    struct dse_var_def *dst_var_def;
-
-    component_count = hlsl_type_component_count(var->data_type);
-    if (!(dst_var_def = dse_scope_create_var_def(ctx, copy_ctx->dst, var_def->var)))
-        return;
-
-    for (i = 0; i < component_count; ++i)
-    {
-        struct dse_stores_array *array = &var_def->possible_stores[i];
-
-        for (j = 0; j < array->count; ++j)
-        {
-            dse_stores_array_add(ctx, &dst_var_def->possible_stores[i], array->elements[j]);
-        }
-    }
-}
-
-static void dse_scope_copy_over(struct hlsl_ctx *ctx, struct dse_scope *dst, struct dse_scope *src)
-{
-    struct dse_var_def_copy_over_context copy_ctx;
-
-    copy_ctx.ctx = ctx;
-    copy_ctx.dst = dst;
-    rb_for_each_entry(&src->var_defs, dse_var_def_entry_copy_over, &copy_ctx);
-}
-
-struct dse_scope_stack
-{
-    struct dse_scope *elements;
-    size_t count, capacity;
-};
-
-static struct dse_scope *dse_scope_stack_top(struct dse_scope_stack *stack)
-{
-    return &stack->elements[stack->count - 1];
-}
-
-static struct dse_scope *dse_scope_stack_push(struct hlsl_ctx *ctx, struct dse_scope_stack *stack)
-{
-    struct dse_scope *scope;
-
-    if (!(hlsl_array_reserve(ctx, (void **)&stack->elements,
-            &stack->capacity, stack->count + 1, sizeof(*stack->elements))))
-        return NULL;
-
-    scope = &stack->elements[stack->count++];
-    dse_scope_init(scope);
-
-    return scope;
-}
-
-static void dse_scope_stack_pop(struct dse_scope_stack *stack)
-{
-    dse_scope_cleanup(&stack->elements[--stack->count]);
-}
-
-static void dse_scope_stack_cleanup(struct dse_scope_stack *stack)
-{
-    while (stack->count)
-    {
-        dse_scope_stack_pop(stack);
-    }
-    vkd3d_free(stack->elements);
-}
-
 struct dse_state
 {
-    struct dse_scope_stack scopes;
-    unsigned int breakable_scopes;
+    struct upstreaminfo_state upstream_info;
 
     /* Stores marked as read anywhere in the program. */
-    struct dse_stores_array stores;
-
-    struct rb_tree instrs_use_info;
+    struct stores_array stores;
 };
 
 static void dse_mark_store_as_read(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_ir_store *store)
 {
-    dse_stores_array_add(ctx, &state->stores, store);
+    stores_array_add(ctx, &state->stores, store);
 }
 
 static void dse_stores_array_mark_all(struct hlsl_ctx *ctx,
-        struct dse_stores_array *array, struct dse_state *state)
+        struct stores_array *array, struct dse_state *state)
 {
     for (unsigned int i = 0; i < array->count; ++i)
-    {
         dse_mark_store_as_read(ctx, state, array->elements[i]);
-    }
-    /* We can empty the array since stores only need to be marked once. */
-    array->count = 0;
 }
 
-static bool dse_state_init(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_block *block)
+static bool dse_mark_read_stores(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
 {
-    memset(state, 0, sizeof(*state));
-    if (!dse_scope_stack_push(ctx, &state->scopes))
-        return false;
-    instr_use_info_init(ctx, &state->instrs_use_info, block);
-
-    return true;
-}
-
-static void dse_state_cleanup(struct dse_state *state)
-{
-    instr_use_cleanup(&state->instrs_use_info);
-    dse_stores_array_cleanup(&state->stores);
-    dse_scope_stack_cleanup(&state->scopes);
-}
-
-static void dse_mark_all_var_component_stores(struct hlsl_ctx *ctx,
-        struct dse_state *state, struct hlsl_ir_var *var, unsigned int component)
-{
-    struct dse_var_def *var_def;
-    struct dse_scope *scope;
-    struct rb_entry *entry;
+    struct upstreaminfo_entry *load_info;
+    struct dse_state *state = context;
+    unsigned int component_count;
     unsigned int i;
 
-    for (i = 0; i < state->scopes.count; ++i)
-    {
-        scope = &state->scopes.elements[i];
-        if (!(entry = rb_get(&scope->var_defs, var)))
-            continue;
-        var_def = RB_ENTRY_VALUE(entry, struct dse_var_def, entry);
-        dse_stores_array_mark_all(ctx, &var_def->possible_stores[component], state);
-    }
-}
+    if (instr->type != HLSL_IR_LOAD)
+        return false;
+    if (!(load_info = upstreaminfo_get_entry(&state->upstream_info, instr)))
+        return false;
 
-static void dse_transform_store(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_ir_store *store)
-{
-    struct hlsl_deref *lhs = &store->lhs;
-    struct hlsl_ir_var *var = lhs->var;
-    struct dse_var_def *var_def;
-    unsigned int start, count;
-
-    /* TODO: We exclude all stores to output semantics from this pass by
-     * always marking them as read, but we could handle these if we simulate
-     * reads to all the output semantics at the end of the program. */
-    if (var->is_output_semantic || var->is_tgsm)
-    {
-        dse_mark_store_as_read(ctx, state, store);
-        return;
-    }
-
-    if (!(var_def = dse_scope_create_var_def(ctx, dse_scope_stack_top(&state->scopes), var)))
-        return;
-
-    if (hlsl_component_index_range_from_deref(ctx, lhs, &start, &count))
-    {
-        bool flush_others = !state->breakable_scopes;
-        uint32_t writemask = store->writemask;
-
-        if (!hlsl_is_numeric_type(store->rhs.node->data_type))
-            writemask = VKD3DSP_WRITEMASK_0;
-        dse_var_def_record_store(ctx, var_def, start, writemask, store, flush_others);
-
-        return;
-    }
-
-    /* TODO: Instead of marking all relative address stores as read, we can
-     * add the store to all var_def components without flushing others, or
-     * better: all components within range. */
-    dse_mark_store_as_read(ctx, state, store);
-}
-
-static void dse_transform_load(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_ir_load *load)
-{
-    struct hlsl_ir_var *var = load->src.var;
-    struct instr_use_info_entry *use_info;
-    unsigned int start, count, i;
-
-    if (hlsl_component_index_range_from_deref(ctx, &load->src, &start, &count))
-    {
-        use_info = instr_use_info_get(&state->instrs_use_info, &load->node);
-        VKD3D_ASSERT(use_info);
-
-        /* If all the load users are swizzles, we narrow down the components
-         * that mark the stores. */
-        if (list_count(&load->node.uses) == use_info->swizzle_users_count)
-        {
-            unsigned int swizzle_dimx, swizzle_comp;
-            struct hlsl_ir_swizzle *swizzle;
-            struct hlsl_src *src;
-
-            LIST_FOR_EACH_ENTRY(src, &load->node.uses, struct hlsl_src, entry)
-            {
-                swizzle = RB_ENTRY_VALUE(src, struct hlsl_ir_swizzle, val);
-                swizzle_dimx = swizzle->node.data_type->e.numeric.dimx;
-                for (i = 0; i < swizzle_dimx; ++i)
-                {
-                    swizzle_comp = hlsl_swizzle_get_component(swizzle->u.vector, i);
-                    dse_mark_all_var_component_stores(ctx, state, var, start + swizzle_comp);
-                }
-            }
-        }
-        else
-        {
-            for (i = 0; i < count; ++i)
-            {
-                dse_mark_all_var_component_stores(ctx, state, var, start + i);
-            }
-        }
-
-        return;
-    }
-
-    /* TODO: Instead of marking all variable stores as read, we could only do
-     * it for the components within range. */
-    count = hlsl_type_component_count(var->data_type);
-    for (i = 0; i < count; ++i)
-    {
-        dse_mark_all_var_component_stores(ctx, state, var, i);
-    }
-}
-
-static void dse_process_block(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_block *block);
-
-static void dse_process_if(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_ir_if *iff)
-{
-    struct dse_scope conditional_stores;
-
-    dse_scope_init(&conditional_stores);
-
-    for (int t = 0; t < 2; ++t)
-    {
-        if (!dse_scope_stack_push(ctx, &state->scopes))
-            return;
-        dse_process_block(ctx, state, (t) ? &iff->else_block : &iff->then_block);
-        dse_scope_copy_over(ctx, &conditional_stores, dse_scope_stack_top(&state->scopes));
-        dse_scope_stack_pop(&state->scopes);
-    }
-
-    dse_scope_copy_over(ctx, dse_scope_stack_top(&state->scopes), &conditional_stores);
-    dse_scope_cleanup(&conditional_stores);
-}
-
-static void dse_process_loop(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_ir_loop *loop)
-{
-    ++state->breakable_scopes;
-    /* Go through the loop body twice, to allow loads to mark stores that can
-     * appear afterwards in the loop body. */
-    /* It is not necessary to push an additional scope here since the point of
-     * using scopes is so that stores flush other stores in the same scope,
-     * which we are inhibiting when inside a loop.
-     * TODO: At some point we could allow this but we have to make sure that
-     * there are no CONTINUE or BREAK jumps between the stores. */
-    dse_process_block(ctx, state, &loop->body);
-    dse_process_block(ctx, state, &loop->body);
-    VKD3D_ASSERT(list_empty(&loop->iter.instrs));
-    --state->breakable_scopes;
-}
-
-static void dse_process_switch(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_ir_switch *s)
-{
-    struct dse_scope conditional_stores;
-    struct hlsl_ir_switch_case *c;
-
-    dse_scope_init(&conditional_stores);
-
-    /* TODO: Since each switch case might contain arbitrary BREAK jumps, we
-     * inhibit the ability of stores to flush other stores, and we limit
-     * ourselves to just collect them and mark read ones. */
-    LIST_FOR_EACH_ENTRY(c, &s->cases, struct hlsl_ir_switch_case, entry)
-    {
-        if (!dse_scope_stack_push(ctx, &state->scopes))
-            return;
-        ++state->breakable_scopes;
-        dse_process_block(ctx, state, &c->body);
-        dse_scope_copy_over(ctx, &conditional_stores, dse_scope_stack_top(&state->scopes));
-        --state->breakable_scopes;
-        dse_scope_stack_pop(&state->scopes);
-    }
-
-    dse_scope_copy_over(ctx, dse_scope_stack_top(&state->scopes), &conditional_stores);
-    dse_scope_cleanup(&conditional_stores);
-}
-
-static void dse_process_block(struct hlsl_ctx *ctx, struct dse_state *state, struct hlsl_block *block)
-{
-    struct hlsl_ir_node *instr;
-
-    LIST_FOR_EACH_ENTRY(instr, &block->instrs, struct hlsl_ir_node, entry)
-    {
-        switch (instr->type)
-        {
-            case HLSL_IR_LOAD:
-                dse_transform_load(ctx, state, hlsl_ir_load(instr));
-                break;
-
-            case HLSL_IR_STORE:
-                dse_transform_store(ctx, state, hlsl_ir_store(instr));
-                break;
-
-            case HLSL_IR_IF:
-                dse_process_if(ctx, state, hlsl_ir_if(instr));
-                break;
-
-            case HLSL_IR_LOOP:
-                dse_process_loop(ctx, state, hlsl_ir_loop(instr));
-                break;
-
-            case HLSL_IR_SWITCH:
-                dse_process_switch(ctx, state, hlsl_ir_switch(instr));
-                break;
-
-            default:
-                break;
-        }
-    }
+    component_count = hlsl_type_component_count(instr->data_type);
+    for (i = 0; i < component_count; ++i)
+        dse_stores_array_mark_all(ctx, &load_info->stores[i], state);
+    return false;
 }
 
 static bool dse_remove_dead_stores(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
 {
     struct dse_state *state = context;
     struct hlsl_ir_store *store;
+    struct hlsl_ir_var *var;
 
     if (instr->type != HLSL_IR_STORE)
         return false;
     store = hlsl_ir_store(instr);
-
-    if (dse_stores_array_find(&state->stores, store))
+    var = store->lhs.var;
+    /* TODO: We are never deleting stores to output semantics, but we could skip
+     * this exception by simulating reads to all the output semantics at the end
+     * of the program. */
+    if (var->is_output_semantic || var->is_tgsm)
         return false;
 
+    if (stores_array_find(&state->stores, store))
+        return false;
     list_remove(&instr->entry);
     hlsl_free_instr(instr);
     return true;
@@ -2709,20 +2858,19 @@ static bool dse_remove_dead_stores(struct hlsl_ctx *ctx, struct hlsl_ir_node *in
 
 static bool dse_execute(struct hlsl_ctx *ctx, struct hlsl_block *block)
 {
-    struct dse_state state;
+    struct dse_state state = {0};
     bool progress = false;
 
+    upstreaminfo_init(ctx, &state.upstream_info, block);
     if (ctx->result)
         return false;
 
-    if (!dse_state_init(ctx, &state, block))
-        return false;
-    dse_process_block(ctx, &state, block);
-
-    dse_stores_array_sort(&state.stores);
+    hlsl_transform_ir(ctx, dse_mark_read_stores, block, &state);
+    stores_array_sort(&state.stores);
     progress = hlsl_transform_ir(ctx, dse_remove_dead_stores, block, &state);
 
-    dse_state_cleanup(&state);
+    upstreaminfo_cleanup(&state.upstream_info);
+    stores_array_cleanup(&state.stores);
     return progress;
 }
 
