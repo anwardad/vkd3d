@@ -1449,8 +1449,17 @@ static void shader_sm5_read_dcl_tgsm_raw(struct vsir_instruction *ins, uint32_t 
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *tpf)
 {
     struct vkd3d_shader_tgsm_raw *tgsm = &ins->declaration.tgsm_raw;
+    const uint32_t *end = &tokens[token_count];
 
-    tpf_read_dst_operand(tpf, &tokens, &tokens[token_count], VSIR_DATA_F32, &tgsm->reg);
+    tpf_read_dst_operand(tpf, &tokens, end, VSIR_DATA_F32, &tgsm->reg);
+
+    if (tokens >= end)
+    {
+        WARN("Invalid tokens %p >= end %p.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     tgsm->byte_count = *tokens;
     if (tgsm->byte_count % 4)
         FIXME("Byte count %u is not multiple of 4.\n", tgsm->byte_count);
@@ -1465,8 +1474,17 @@ static void shader_sm5_read_dcl_tgsm_structured(struct vsir_instruction *ins, ui
         uint32_t opcode_token, const uint32_t *tokens, unsigned int token_count, struct vkd3d_shader_sm4_parser *tpf)
 {
     struct vkd3d_shader_tgsm_structured *tgsm = &ins->declaration.tgsm_structured;
+    const uint32_t *end = &tokens[token_count];
 
-    tpf_read_dst_operand(tpf, &tokens, &tokens[token_count], VSIR_DATA_F32, &tgsm->reg);
+    tpf_read_dst_operand(tpf, &tokens, end, VSIR_DATA_F32, &tgsm->reg);
+
+    if (end - tokens < 2)
+    {
+        WARN("Invalid tokens %p with end %p, need at least 2 tokens.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     tgsm->byte_stride = *tokens++;
     tgsm->structure_count = *tokens;
     if (tgsm->byte_stride % 4)
@@ -1487,6 +1505,14 @@ static void shader_sm5_read_dcl_resource_structured(struct vsir_instruction *ins
 
     tpf_read_dst_operand(tpf, &tokens, end, VSIR_DATA_UNUSED, &resource->resource.reg);
     shader_sm4_set_descriptor_register_range(tpf, &resource->resource.reg.reg, &resource->resource.range);
+
+    if (tokens >= end)
+    {
+        WARN("Invalid tokens %p >= end %p.\n", tokens, end);
+        ins->opcode = VSIR_OP_INVALID;
+        return;
+    }
+
     resource->byte_stride = *tokens++;
     if (resource->byte_stride % 4)
         FIXME("Byte stride %u is not multiple of 4.\n", resource->byte_stride);
