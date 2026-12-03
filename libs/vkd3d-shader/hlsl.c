@@ -1269,21 +1269,21 @@ struct hlsl_type *hlsl_get_type(struct hlsl_scope *scope, const char *name, bool
     return NULL;
 }
 
-struct hlsl_ir_function *hlsl_get_function(struct hlsl_ctx *ctx, const char *name)
+struct hlsl_ir_function *hlsl_get_function(struct hlsl_scope *scope, const char *name)
 {
     struct rb_entry *entry;
 
-    if ((entry = rb_get(&ctx->functions, name)))
+    if ((entry = rb_get(&scope->functions, name)))
         return RB_ENTRY_VALUE(entry, struct hlsl_ir_function, entry);
     return NULL;
 }
 
-struct hlsl_ir_function_decl *hlsl_get_first_func_decl(struct hlsl_ctx *ctx, const char *name)
+struct hlsl_ir_function_decl *hlsl_get_first_func_decl(struct hlsl_scope *scope, const char *name)
 {
     struct hlsl_ir_function *func;
     struct rb_entry *entry;
 
-    if ((entry = rb_get(&ctx->functions, name)))
+    if ((entry = rb_get(&scope->functions, name)))
     {
         func = RB_ENTRY_VALUE(entry, struct hlsl_ir_function, entry);
         return LIST_ENTRY(list_head(&func->overloads), struct hlsl_ir_function_decl, entry);
@@ -3418,7 +3418,9 @@ static int compare_hlsl_types_rb(const void *key, const struct rb_entry *entry)
     return strcmp(name, type->name);
 }
 
-static struct hlsl_scope *hlsl_new_scope(struct hlsl_ctx *ctx, struct hlsl_scope *upper)
+static int compare_function_rb(const void *key, const struct rb_entry *entry);
+
+struct hlsl_scope *hlsl_new_scope(struct hlsl_ctx *ctx, struct hlsl_scope *upper)
 {
     struct hlsl_scope *scope;
 
@@ -3427,6 +3429,7 @@ static struct hlsl_scope *hlsl_new_scope(struct hlsl_ctx *ctx, struct hlsl_scope
     list_init(&scope->vars);
     list_init(&scope->namespaces);
     rb_init(&scope->types, compare_hlsl_types_rb);
+    rb_init(&scope->functions, compare_function_rb);
     scope->upper = upper;
     list_add_tail(&ctx->scopes, &scope->entry);
     return scope;
@@ -3507,13 +3510,13 @@ static bool func_decl_matches(const struct hlsl_ir_function_decl *decl,
     return true;
 }
 
-struct hlsl_ir_function_decl *hlsl_get_func_decl(struct hlsl_ctx *ctx, const char *name,
+struct hlsl_ir_function_decl *hlsl_get_func_decl(struct hlsl_scope *scope, const char *name,
         const struct hlsl_func_parameters *parameters)
 {
     struct hlsl_ir_function_decl *decl;
     struct hlsl_ir_function *func;
 
-    if (!(func = hlsl_get_function(ctx, name)))
+    if (!(func = hlsl_get_function(scope, name)))
         return NULL;
 
     LIST_FOR_EACH_ENTRY(decl, &func->overloads, struct hlsl_ir_function_decl, entry)
@@ -4923,7 +4926,7 @@ static void free_function_rb(struct rb_entry *entry, void *context)
     free_function(RB_ENTRY_VALUE(entry, struct hlsl_ir_function, entry));
 }
 
-void hlsl_add_function(struct hlsl_ctx *ctx, char *name, struct hlsl_ir_function_decl *decl)
+void hlsl_add_function(struct hlsl_ctx *ctx, struct hlsl_scope *scope, char *name, struct hlsl_ir_function_decl *decl)
 {
     struct hlsl_ir_function *func;
     struct rb_entry *func_entry;
@@ -4936,9 +4939,10 @@ void hlsl_add_function(struct hlsl_ctx *ctx, char *name, struct hlsl_ir_function
             return;
         vkd3d_free(name);
         name = internal_name;
+        scope = ctx->globals;
     }
 
-    func_entry = rb_get(&ctx->functions, name);
+    func_entry = rb_get(&scope->functions, name);
     if (func_entry)
     {
         func = RB_ENTRY_VALUE(func_entry, struct hlsl_ir_function, entry);
@@ -4952,7 +4956,7 @@ void hlsl_add_function(struct hlsl_ctx *ctx, char *name, struct hlsl_ir_function
     list_init(&func->overloads);
     decl->func = func;
     list_add_tail(&func->overloads, &decl->entry);
-    rb_put(&ctx->functions, func->name, &func->entry);
+    rb_put(&scope->functions, func->name, &func->entry);
 }
 
 uint32_t hlsl_map_swizzle(uint32_t swizzle, unsigned int writemask)
@@ -5132,6 +5136,15 @@ static int compare_function_rb(const void *key, const struct rb_entry *entry)
     const struct hlsl_ir_function *func = RB_ENTRY_VALUE(entry, const struct hlsl_ir_function,entry);
 
     return strcmp(name, func->name);
+}
+
+static void internal_scope_copy_type(struct rb_entry *entry, void *context)
+{
+    struct hlsl_type *type = RB_ENTRY_VALUE(entry, struct hlsl_type, scope_entry);
+    struct hlsl_ctx *ctx = context;
+
+    if (hlsl_is_numeric_type(type) && (type = hlsl_type_clone(ctx, type, 0, 0)))
+        hlsl_scope_add_type(ctx->internal_scope, type);
 }
 
 static void declare_predefined_types(struct hlsl_ctx *ctx)
@@ -5324,6 +5337,8 @@ static void declare_predefined_types(struct hlsl_ctx *ctx)
         hlsl_scope_add_type(ctx->globals, type);
     }
 
+    rb_for_each_entry(&ctx->globals->types, internal_scope_copy_type, ctx);
+
     hlsl_release_string_buffer(ctx, name);
 }
 
@@ -5388,8 +5403,9 @@ static bool hlsl_ctx_init(struct hlsl_ctx *ctx, struct vkd3d_shader_source_list 
 
     list_init(&ctx->scopes);
 
-    if (!(ctx->dummy_scope = hlsl_new_scope(ctx, NULL)))
+    if (!(ctx->dummy_scope = hlsl_new_scope(ctx, NULL)) || !(ctx->internal_scope = hlsl_new_scope(ctx, NULL)))
     {
+        vkd3d_free(ctx->dummy_scope);
         hlsl_ctx_cleanup_locale(ctx);
         vkd3d_string_buffer_cache_cleanup(&ctx->string_buffers);
         return false;
@@ -5399,8 +5415,6 @@ static bool hlsl_ctx_init(struct hlsl_ctx *ctx, struct vkd3d_shader_source_list 
 
     list_init(&ctx->types);
     declare_predefined_types(ctx);
-
-    rb_init(&ctx->functions, compare_function_rb);
 
     hlsl_block_init(&ctx->static_initializers);
     list_init(&ctx->extern_vars);
@@ -5448,7 +5462,8 @@ static void hlsl_ctx_cleanup(struct hlsl_ctx *ctx)
 
     vkd3d_string_buffer_cache_cleanup(&ctx->string_buffers);
 
-    rb_destroy(&ctx->functions, free_function_rb, NULL);
+    LIST_FOR_EACH_ENTRY(scope, &ctx->scopes, struct hlsl_scope, entry)
+        rb_destroy(&scope->functions, free_function_rb, NULL);
 
     /* State blocks must be free before the variables, because they contain instructions that may
      * refer to them. */
@@ -5631,7 +5646,7 @@ int hlsl_parse(const struct vkd3d_shader_compile_info *compile_info,
     }
 
     entry_point = hlsl_source_info->entry_point ? hlsl_source_info->entry_point : "main";
-    if ((func = hlsl_get_function(&ctx, entry_point)))
+    if ((func = hlsl_get_function(ctx.globals, entry_point)))
     {
         LIST_FOR_EACH_ENTRY(decl, &func->overloads, struct hlsl_ir_function_decl, entry)
         {
@@ -5676,6 +5691,7 @@ struct hlsl_ir_function_decl *hlsl_compile_internal_function(struct hlsl_ctx *ct
     struct vkd3d_shader_code code = {.code = hlsl, .size = strlen(hlsl)};
     const char *saved_internal_func_name = ctx->internal_func_name;
     struct vkd3d_shader_location saved_location = ctx->location;
+    struct hlsl_scope *saved_scope = ctx->cur_scope;
     struct vkd3d_string_buffer *internal_name;
     struct hlsl_ir_function_decl *func;
     void *saved_scanner = ctx->scanner;
@@ -5691,9 +5707,9 @@ struct hlsl_ir_function_decl *hlsl_compile_internal_function(struct hlsl_ctx *ct
         return NULL;
     vkd3d_string_buffer_printf(internal_name, "<%s-%u>", name, ctx->internal_name_counter++);
 
-    /* Save and restore everything that matters.
-     * Note that saving the scope stack is hard, and shouldn't be necessary. */
+    /* Save and restore everything that matters. */
 
+    ctx->cur_scope = ctx->internal_scope;
     hlsl_push_scope(ctx);
     ctx->scanner = NULL;
     ctx->internal_func_name = internal_name->buffer;
@@ -5703,14 +5719,14 @@ struct hlsl_ir_function_decl *hlsl_compile_internal_function(struct hlsl_ctx *ct
     ctx->internal_func_name = saved_internal_func_name;
     ctx->cur_function = saved_cur_function;
     ctx->location = saved_location;
-    hlsl_pop_scope(ctx);
+    ctx->cur_scope = saved_scope;
     if (ret)
     {
         ERR("Failed to compile intrinsic, error %u.\n", ret);
         hlsl_release_string_buffer(ctx, internal_name);
         return NULL;
     }
-    func = hlsl_get_first_func_decl(ctx, internal_name->buffer);
+    func = hlsl_get_first_func_decl(ctx->globals, internal_name->buffer);
     hlsl_release_string_buffer(ctx, internal_name);
     return func;
 }

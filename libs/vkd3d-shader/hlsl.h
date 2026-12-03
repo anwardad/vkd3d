@@ -655,12 +655,12 @@ static inline void hlsl_func_parameters_cleanup(struct hlsl_func_parameters *p)
 
 struct hlsl_ir_function
 {
-    /* Item entry in hlsl_ctx.functions */
+    /* Item entry in hlsl_scope.functions. */
     struct rb_entry entry;
 
     const char *name;
     /* Tree containing function definitions, stored as hlsl_ir_function_decl structures, which would
-     *   be more than one in case of function overloading. */
+     *   be more than one in case of function overloading in the same namespace. */
     struct list overloads;
 };
 
@@ -1105,6 +1105,8 @@ struct hlsl_scope
     /* Tree map containing the types declared in this scope, using hlsl_tree.name as key.
      * The types are attached through the hlsl_type.scope_entry fields. */
     struct rb_tree types;
+    /* Tree map containing functions declared in this scope, using hlsl_ir_function.name as key. */
+    struct rb_tree functions;
     /* Scope containing this scope. This value is NULL for the global scope. */
     struct hlsl_scope *upper;
     /* Namespace name of the scope. This value is NULL for ordinary scopes. */
@@ -1212,6 +1214,9 @@ struct hlsl_ctx
     struct hlsl_scope *globals;
     /* Dummy scope for variables which should never be looked up by name. */
     struct hlsl_scope *dummy_scope;
+    /* Detached scope in which internal functions are compiled. It contains only the builtin
+     * numeric types. */
+    struct hlsl_scope *internal_scope;
     /* List of all the scopes in the program; linked by the hlsl_scope.entry fields. */
     struct list scopes;
 
@@ -1231,9 +1236,6 @@ struct hlsl_ctx
      *   fields. */
     struct list types;
     size_t type_count;
-    /* Tree map for the declared functions, using hlsl_ir_function.name as key.
-     * The functions are attached through the hlsl_ir_function.entry fields. */
-    struct rb_tree functions;
     /* Pointer to the current function; changes as the parser reads the code. */
     const struct hlsl_ir_function_decl *cur_function;
 
@@ -1586,6 +1588,13 @@ static inline struct hlsl_type *hlsl_change_base_type(const struct hlsl_ctx *ctx
     return hlsl_get_numeric_type(ctx, type->class, base_type, type->e.numeric.dimx, type->e.numeric.dimy);
 }
 
+static inline struct hlsl_type *hlsl_get_builtin_numeric_type(const struct hlsl_ctx *ctx,
+        const struct hlsl_type *type)
+{
+    VKD3D_ASSERT(hlsl_is_numeric_type(type));
+    return hlsl_get_numeric_type(ctx, type->class, type->e.numeric.type, type->e.numeric.dimx, type->e.numeric.dimy);
+}
+
 static inline bool hlsl_is_vec1(const struct hlsl_type *type)
 {
     return type->class == HLSL_CLASS_SCALAR || (type->class == HLSL_CLASS_VECTOR && type->e.numeric.dimx == 1);
@@ -1640,7 +1649,7 @@ const char *hlsl_node_type_to_string(enum hlsl_ir_node_type type);
 
 struct hlsl_ir_node *hlsl_add_conditional(struct hlsl_ctx *ctx, struct hlsl_block *block,
         struct hlsl_ir_node *condition, struct hlsl_ir_node *if_true, struct hlsl_ir_node *if_false);
-void hlsl_add_function(struct hlsl_ctx *ctx, char *name, struct hlsl_ir_function_decl *decl);
+void hlsl_add_function(struct hlsl_ctx *ctx, struct hlsl_scope *scope, char *name, struct hlsl_ir_function_decl *decl);
 void hlsl_add_var(struct hlsl_ctx *ctx, struct hlsl_ir_var *decl);
 
 struct hlsl_ir_node *hlsl_block_add_binary_expr(struct hlsl_ctx *ctx, struct hlsl_block *block,
@@ -1751,9 +1760,9 @@ void hlsl_free_state_block_entry(struct hlsl_state_block_entry *state_block_entr
 void hlsl_free_type(struct hlsl_type *type);
 void hlsl_free_var(struct hlsl_ir_var *decl);
 
-struct hlsl_ir_function *hlsl_get_function(struct hlsl_ctx *ctx, const char *name);
-struct hlsl_ir_function_decl *hlsl_get_first_func_decl(struct hlsl_ctx *ctx, const char *name);
-struct hlsl_ir_function_decl *hlsl_get_func_decl(struct hlsl_ctx *ctx, const char *name,
+struct hlsl_ir_function *hlsl_get_function(struct hlsl_scope *scope, const char *name);
+struct hlsl_ir_function_decl *hlsl_get_first_func_decl(struct hlsl_scope *scope, const char *name);
+struct hlsl_ir_function_decl *hlsl_get_func_decl(struct hlsl_scope *scope, const char *name,
         const struct hlsl_func_parameters *parameters);
 const struct hlsl_profile_info *hlsl_get_target_info(const char *target);
 struct hlsl_type *hlsl_get_type(struct hlsl_scope *scope, const char *name, bool recursive, bool case_insensitive);
@@ -1862,6 +1871,7 @@ void hlsl_warning_(struct hlsl_ctx *ctx, const struct vkd3d_shader_location *loc
 void hlsl_note_(struct hlsl_ctx *ctx, const struct vkd3d_shader_location *loc,
         enum vkd3d_shader_log_level level, const char *function, const char *fmt, ...) VKD3D_PRINTF_FUNC(5, 6);
 
+struct hlsl_scope *hlsl_new_scope(struct hlsl_ctx *ctx, struct hlsl_scope *upper);
 void hlsl_push_scope(struct hlsl_ctx *ctx);
 void hlsl_pop_scope(struct hlsl_ctx *ctx);
 

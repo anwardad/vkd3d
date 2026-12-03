@@ -95,6 +95,9 @@ struct parse_function
     struct hlsl_ir_function_decl *decl;
     struct hlsl_func_parameters parameters;
     struct hlsl_semantic return_semantic;
+    struct vkd3d_shader_location loc;
+    struct hlsl_scope *original_upper_scope;
+    char *qualified_name;
     bool first;
 };
 
@@ -786,6 +789,7 @@ static void parse_function_cleanup(struct parse_function *f)
 {
     hlsl_func_parameters_cleanup(&f->parameters);
     hlsl_cleanup_semantic(&f->return_semantic);
+    vkd3d_free(f->qualified_name);
 }
 
 static void cleanup_parse_initializer(struct parse_initializer *initializer)
@@ -2804,7 +2808,7 @@ static void declare_var(struct hlsl_ctx *ctx, struct parse_variable_def *v)
             check_invalid_object_fields(ctx, var);
         }
 
-        if ((func = hlsl_get_first_func_decl(ctx, var->name)))
+        if ((func = hlsl_get_first_func_decl(ctx->cur_scope, var->name)))
         {
             hlsl_error(ctx, &var->loc, VKD3D_SHADER_ERROR_HLSL_REDEFINED,
                     "'%s' is already defined as a function.", var->name);
@@ -3135,13 +3139,11 @@ static int function_compare(const struct hlsl_ir_function_decl *candidate,
 }
 
 static struct hlsl_ir_function_decl *find_function_call(struct hlsl_ctx *ctx,
-        const char *name, const struct parse_initializer *args, bool is_compile,
+        struct hlsl_ir_function *func, const struct parse_initializer *args, bool is_compile,
         const struct vkd3d_shader_location *loc)
 {
     struct hlsl_ir_function_decl *decl;
     struct vkd3d_string_buffer *s;
-    struct hlsl_ir_function *func;
-    struct rb_entry *entry;
     int compare;
     size_t i;
     struct
@@ -3150,9 +3152,8 @@ static struct hlsl_ir_function_decl *find_function_call(struct hlsl_ctx *ctx,
         size_t count, capacity;
     } candidates = {0};
 
-    if (!(entry = rb_get(&ctx->functions, name)))
+    if (!func)
         return NULL;
-    func = RB_ENTRY_VALUE(entry, struct hlsl_ir_function, entry);
 
     LIST_FOR_EACH_ENTRY(decl, &func->overloads, struct hlsl_ir_function_decl, entry)
     {
@@ -3485,7 +3486,7 @@ static bool write_acos_or_asin(struct hlsl_ctx *ctx,
     const char *fn_name = asin_mode ? fn_name_asin : fn_name_acos;
 
     arg = intrinsic_float_convert_arg(ctx, params, params->args[0], loc);
-    type = arg->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, arg->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, fn_name, type->name,
@@ -3599,7 +3600,7 @@ static bool write_atan_or_atan2(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(buf = hlsl_get_string_buffer(ctx)))
         return false;
@@ -3800,7 +3801,7 @@ static bool write_cosh_or_sinh(struct hlsl_ctx *ctx,
 
     arg = intrinsic_float_convert_arg(ctx, params, params->args[0], loc);
 
-    type_name = arg->data_type->name;
+    type_name = hlsl_get_builtin_numeric_type(ctx, arg->data_type)->name;
     fn_name = sinh_mode ? fn_name_sinh : fn_name_cosh;
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
@@ -4071,7 +4072,7 @@ static bool intrinsic_dst(struct hlsl_ctx *ctx, const struct parse_initializer *
 
     if (!elementwise_intrinsic_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
     if (!(type->class == HLSL_CLASS_SCALAR
             || (type->class == HLSL_CLASS_VECTOR && type->e.numeric.dimx == 4)))
     {
@@ -4138,7 +4139,7 @@ static bool intrinsic_faceforward(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, type->name, type->name, type->name)))
@@ -4362,7 +4363,7 @@ static bool intrinsic_fwidth(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template, type->name, type->name)))
         return false;
@@ -4579,7 +4580,7 @@ static bool intrinsic_modf(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, type->name, type->name)))
@@ -4800,7 +4801,7 @@ static bool intrinsic_refract(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template, type->name, type->name,
             type->name, type->name, scalar_type->name)))
@@ -4932,7 +4933,7 @@ static bool intrinsic_sincos(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, type->name, type->name)))
@@ -4968,7 +4969,7 @@ static bool intrinsic_smoothstep(struct hlsl_ctx *ctx,
 
     if (!elementwise_intrinsic_float_convert_args(ctx, params, loc))
         return false;
-    type = params->args[0]->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, params->args[0]->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template, type->name, type->name, type->name, type->name, type->name)))
         return false;
@@ -5040,7 +5041,7 @@ static bool intrinsic_tanh(struct hlsl_ctx *ctx,
             "}\n";
 
     arg = intrinsic_float_convert_arg(ctx, params, params->args[0], loc);
-    type = arg->data_type;
+    type = hlsl_get_builtin_numeric_type(ctx, arg->data_type);
 
     if (!(body = hlsl_sprintf_alloc(ctx, template,
             type->name, type->name, type->name)))
@@ -5937,14 +5938,9 @@ static struct hlsl_block *add_call(struct hlsl_ctx *ctx, const struct hlsl_ident
         struct parse_initializer *args, const struct vkd3d_shader_location *loc)
 {
     const struct intrinsic_function *intrinsic;
+    struct hlsl_ir_function *func = NULL;
     const char *name = identifier->name;
     struct hlsl_ir_function_decl *decl;
-
-    if (hlsl_identifier_is_qualified(identifier))
-    {
-        hlsl_fixme(ctx, loc, "Qualified function calls.");
-        goto fail;
-    }
 
     for (unsigned int i = 0; i < args->args_count; ++i)
     {
@@ -5952,13 +5948,25 @@ static struct hlsl_block *add_call(struct hlsl_ctx *ctx, const struct hlsl_ident
             goto fail;
     }
 
-    if ((decl = find_function_call(ctx, name, args, false, loc)))
+    if (identifier->scope)
+    {
+        if (hlsl_get_var_in_scope(identifier->scope, name))
+        {
+            hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
+                    "\"%s\" is defined as a variable.", identifier->qualified_name);
+            goto fail;
+        }
+        func = hlsl_get_function(identifier->scope, name);
+    }
+
+    if ((decl = find_function_call(ctx, func, args, false, loc)))
     {
         if (!add_user_call(ctx, decl, args, loc))
             goto fail;
     }
-    else if ((intrinsic = bsearch(name, intrinsic_functions, ARRAY_SIZE(intrinsic_functions),
-            sizeof(*intrinsic_functions), intrinsic_function_name_compare)))
+    else if (!hlsl_identifier_is_qualified(identifier)
+            && (intrinsic = bsearch(name, intrinsic_functions, ARRAY_SIZE(intrinsic_functions),
+                       sizeof(*intrinsic_functions), intrinsic_function_name_compare)))
     {
         if (intrinsic->param_count >= 0 && args->args_count != intrinsic->param_count)
         {
@@ -5974,15 +5982,17 @@ static struct hlsl_block *add_call(struct hlsl_ctx *ctx, const struct hlsl_ident
         if (!intrinsic->handler(ctx, args, loc))
             goto fail;
     }
-    else if (rb_get(&ctx->functions, name))
+    else if (func)
     {
-        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED, "No compatible %u parameter declaration for \"%s\" found.",
-                args->args_count, name);
+        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
+                "No compatible %u parameter declaration for \"%s\" found.",
+                args->args_count, identifier->qualified_name);
         goto fail;
     }
     else
     {
-        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED, "Function \"%s\" is not defined.", name);
+        hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
+                "Function \"%s\" is not defined.", identifier->qualified_name);
         goto fail;
     }
     vkd3d_free(args->args);
@@ -6009,9 +6019,9 @@ static struct hlsl_block *add_shader_compilation(struct hlsl_ctx *ctx, const cha
         goto out;
     }
 
-    if (!(decl = find_function_call(ctx, function_name, args, true, loc)))
+    if (!(decl = find_function_call(ctx, hlsl_get_function(ctx->globals, function_name), args, true, loc)))
     {
-        if (rb_get(&ctx->functions, function_name))
+        if (hlsl_get_function(ctx->globals, function_name))
         {
             hlsl_error(ctx, loc, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
                     "No compatible \"%s\" declaration with %u uniform parameters found.",
@@ -8193,16 +8203,23 @@ func_declaration:
                     }
                 }
             }
-            hlsl_pop_scope(ctx);
+
+            ctx->cur_scope = $1.original_upper_scope;
 
             if (!$1.first)
                 parse_function_cleanup(&$1);
         }
     | func_prototype ';'
         {
-            hlsl_pop_scope(ctx);
+            ctx->cur_scope = $1.original_upper_scope;
+
             if (!$1.first)
+            {
+                if ($1.qualified_name)
+                    hlsl_error(ctx, &$1.loc, VKD3D_SHADER_ERROR_HLSL_REDEFINED,
+                            "Qualified function \"%s\" cannot be redeclared.", $1.qualified_name);
                 parse_function_cleanup(&$1);
+            }
         }
 
 func_prototype_no_attrs:
@@ -8216,24 +8233,29 @@ func_prototype_no_attrs:
             struct hlsl_type *type;
             char *func_name;
 
+            $$.loc = @3;
+            $$.original_upper_scope = upper;
+            $$.qualified_name = NULL;
             if (hlsl_identifier_is_qualified(&$3))
             {
-                hlsl_fixme(ctx, &@3, "Qualified function definitions.");
-                parse_colon_attributes_cleanup(&$7);
-                hlsl_func_parameters_cleanup(&$5);
-                hlsl_identifier_cleanup(&$3);
-                YYABORT;
-            }
-            func_name = $3.qualified_name;
+                upper = $3.scope;
+                /* If the name doesn't resolve, declare the function in a
+                 * temporary scope so that parsing can continue. */
+                if (!upper && !(upper = hlsl_new_scope(ctx, ctx->cur_scope->upper)))
+                    YYABORT;
 
-            if (upper->namespace)
+                $$.qualified_name = $3.qualified_name;
+                $3.qualified_name = NULL;
+            }
+            if (!(func_name = hlsl_strdup(ctx, $3.name)))
             {
-                hlsl_fixme(ctx, &@3, "Functions inside namespaces.");
                 parse_colon_attributes_cleanup(&$7);
                 hlsl_func_parameters_cleanup(&$5);
+                vkd3d_free($$.qualified_name);
                 hlsl_identifier_cleanup(&$3);
                 YYABORT;
             }
+            hlsl_identifier_cleanup(&$3);
 
             /* Functions are unconditionally inlined. */
             modifiers &= ~HLSL_MODIFIER_INLINE;
@@ -8245,10 +8267,11 @@ func_prototype_no_attrs:
             {
                 parse_colon_attributes_cleanup(&$7);
                 hlsl_func_parameters_cleanup(&$5);
-                hlsl_identifier_cleanup(&$3);
+                vkd3d_free($$.qualified_name);
+                vkd3d_free(func_name);
                 YYABORT;
             }
-            if ((var = hlsl_get_var(ctx->globals, func_name)))
+            if ((var = hlsl_get_var_in_scope(upper, func_name)))
             {
                 hlsl_error(ctx, &@3, VKD3D_SHADER_ERROR_HLSL_REDEFINED,
                         "\"%s\" is already declared as a variable.", func_name);
@@ -8277,7 +8300,7 @@ func_prototype_no_attrs:
                 hlsl_error(ctx, &@5, VKD3D_SHADER_ERROR_HLSL_INVALID_RESERVATION,
                         "packoffset() is not allowed on functions.");
 
-            if (($$.decl = hlsl_get_func_decl(ctx, func_name, &$5)))
+            if (($$.decl = hlsl_get_func_decl(upper, func_name, &$5)))
             {
                 const struct hlsl_func_parameters *params = &$$.decl->parameters;
                 size_t i;
@@ -8298,7 +8321,7 @@ func_prototype_no_attrs:
                             "\"%s\" was previously declared here.", func_name);
                 }
 
-                hlsl_identifier_cleanup(&$3);
+                vkd3d_free(func_name);
 
                 /* We implement function invocation by copying to input
                  * parameters, emitting a HLSL_IR_CALL instruction, then copying
@@ -8350,7 +8373,7 @@ func_prototype_no_attrs:
                     {
                         parse_colon_attributes_cleanup(&$7);
                         hlsl_func_parameters_cleanup(&$5);
-                        hlsl_identifier_cleanup(&$3);
+                        vkd3d_free($$.qualified_name);
                         YYABORT;
                     }
                     vkd3d_free((void *)orig_param->name);
@@ -8363,19 +8386,26 @@ func_prototype_no_attrs:
             }
             else
             {
+                if ($$.qualified_name)
+                    hlsl_error(ctx, &@3, VKD3D_SHADER_ERROR_HLSL_NOT_DEFINED,
+                            "No matching declaration for function \"%s\".", $$.qualified_name);
+
                 if (!($$.decl = hlsl_new_func_decl(ctx, modifiers, type, &$5, &$7.semantic, &@3)))
                 {
                     parse_colon_attributes_cleanup(&$7);
                     hlsl_func_parameters_cleanup(&$5);
-                    hlsl_identifier_cleanup(&$3);
+                    vkd3d_free($$.qualified_name);
+                    vkd3d_free(func_name);
                     YYABORT;
                 }
 
-                hlsl_add_function(ctx, func_name, $$.decl);
+                hlsl_add_function(ctx, upper, func_name, $$.decl);
 
                 $$.first = true;
             }
 
+            if ($$.qualified_name)
+                ctx->cur_scope->upper = upper;
             ctx->cur_function = $$.decl;
         }
 

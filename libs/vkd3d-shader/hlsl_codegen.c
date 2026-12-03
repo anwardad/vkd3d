@@ -9607,7 +9607,9 @@ static void parse_patchconstantfunc_attribute(struct hlsl_ctx *ctx, const struct
         return;
 
     ctx->patch_constant_func = NULL;
-    if ((func = hlsl_get_function(ctx, name)))
+
+    /* TODO: support qualified function names in [patchconstantfunc]. */
+    if ((func = hlsl_get_function(ctx->globals, name)))
     {
         /* Pick the last overload with a body. */
         LIST_FOR_EACH_ENTRY_REV(decl, &func->overloads, struct hlsl_ir_function_decl, entry)
@@ -16529,6 +16531,7 @@ static struct hlsl_ir_node *lower_find_msb(struct hlsl_ctx *ctx, struct hlsl_ir_
     struct hlsl_ir_node *call, *rhs;
     struct hlsl_ir_expr *expr;
     struct hlsl_ir_var *lhs;
+    struct hlsl_type *type;
     char *body;
 
     /* For positive numbers, find_msb() returns the bit number of the most
@@ -16567,7 +16570,8 @@ static struct hlsl_ir_node *lower_find_msb(struct hlsl_ctx *ctx, struct hlsl_ir_
         return NULL;
 
     rhs = expr->operands[0].node;
-    if (!(body = hlsl_sprintf_alloc(ctx, template, rhs->data_type->name, hlsl_type_component_count(rhs->data_type))))
+    type = hlsl_get_builtin_numeric_type(ctx, rhs->data_type);
+    if (!(body = hlsl_sprintf_alloc(ctx, template, type->name, hlsl_type_component_count(type))))
         return NULL;
     func = hlsl_compile_internal_function(ctx, "find_msb", body);
     vkd3d_free(body);
@@ -17184,7 +17188,10 @@ int hlsl_emit_vsir(struct hlsl_ctx *ctx, const struct vkd3d_shader_compile_info 
 
     if (TRACE_ON())
     {
-        rb_for_each_entry(&ctx->functions, dump_function, ctx);
+        struct hlsl_scope *scope;
+
+        LIST_FOR_EACH_ENTRY(scope, &ctx->scopes, struct hlsl_scope, entry)
+            rb_for_each_entry(&scope->functions, dump_function, ctx);
         hlsl_dump_function(ctx, entry_func, "processed entry point", &body);
         if (profile->type == VKD3D_SHADER_TYPE_HULL)
             hlsl_dump_function(ctx, ctx->patch_constant_func, "processed patch-constant function", &patch_body);
