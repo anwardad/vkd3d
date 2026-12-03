@@ -33,6 +33,14 @@
 #define LOG2_E 1.44269504f
 #define SQRT_LOG2_E 1.20112241f
 
+enum shading_language
+{
+    D3DBC,
+    DXIL,
+    HLSL,
+    TPF,
+};
+
 struct format_info
 {
     enum DXGI_FORMAT f;
@@ -60,6 +68,7 @@ static struct vulkan_resource *vulkan_resource(struct resource *r)
 struct vulkan_shader_runner
 {
     struct shader_runner r;
+    enum shading_language language;
     struct shader_runner_caps caps;
     bool demote_to_helper_invocation;
     bool driver_properties;
@@ -70,6 +79,7 @@ struct vulkan_shader_runner
 
     ID3D10Blob *d3d_blobs[SHADER_TYPE_COUNT];
     struct vkd3d_shader_scan_signature_info signatures[SHADER_TYPE_COUNT];
+    uint32_t signature_valid;
     VkExtent2D rt_size;
 
     struct vulkan_sampler
@@ -83,6 +93,12 @@ struct vulkan_shader_runner
         struct vkd3d_shader_compile_option *elements;
         size_t count, capacity;
     } compile_options;
+
+    struct
+    {
+        struct vkd3d_shader_parameter1 *elements;
+        size_t count, capacity;
+    } parameters;
 };
 
 struct physical_device_info
@@ -120,6 +136,59 @@ static void vulkan_shader_runner_add_compile_option(struct vulkan_shader_runner 
     option = &runner->compile_options.elements[runner->compile_options.count++];
     option->name = name;
     option->value = value;
+}
+
+static void vulkan_shader_runner_clear_parameters(struct vulkan_shader_runner *runner)
+{
+    runner->parameters.count = 0;
+}
+
+static struct vkd3d_shader_parameter1 *vulkan_shader_runner_add_parameter(struct vulkan_shader_runner *runner,
+        enum vkd3d_shader_parameter_name name)
+{
+    struct vkd3d_shader_parameter1 *p;
+
+    if (!vkd3d_array_reserve((void **)&runner->parameters.elements, &runner->parameters.capacity,
+            runner->parameters.count + 1, sizeof(*runner->parameters.elements)))
+        fatal_error("Failed to add parameter.\n");
+
+    p = &runner->parameters.elements[runner->parameters.count++];
+    p->name = name;
+
+    return p;
+}
+
+static void vulkan_shader_runner_add_parameter_imm_f32(struct vulkan_shader_runner *runner,
+        enum vkd3d_shader_parameter_name name, float value)
+{
+    struct vkd3d_shader_parameter1 *p;
+
+    p = vulkan_shader_runner_add_parameter(runner, name);
+    p->type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    p->data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
+    p->u.immediate_constant.u.f32 = value;
+}
+
+static void vulkan_shader_runner_add_parameter_imm_f32v4(struct vulkan_shader_runner *runner,
+        enum vkd3d_shader_parameter_name name, const struct vec4 *value)
+{
+    struct vkd3d_shader_parameter1 *p;
+
+    p = vulkan_shader_runner_add_parameter(runner, name);
+    p->type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    p->data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32_VEC4;
+    memcpy(p->u.immediate_constant.u.f32_vec4, value, sizeof(*value));
+}
+
+static void vulkan_shader_runner_add_parameter_imm_u32(struct vulkan_shader_runner *runner,
+        enum vkd3d_shader_parameter_name name, uint32_t value)
+{
+    struct vkd3d_shader_parameter1 *p;
+
+    p = vulkan_shader_runner_add_parameter(runner, name);
+    p->type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
+    p->data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
+    p->u.immediate_constant.u.u32 = value;
 }
 
 static const struct format_info *get_format_info(enum DXGI_FORMAT format)
@@ -518,13 +587,41 @@ static void free_d3d_blobs(struct vulkan_shader_runner *runner)
 
     for (i = 0; i < SHADER_TYPE_COUNT; ++i)
     {
-        if (!runner->d3d_blobs[i])
-            continue;
+        if (runner->signature_valid & (1u << i))
+            vkd3d_shader_free_scan_signature_info(&runner->signatures[i]);
 
-        vkd3d_shader_free_scan_signature_info(&runner->signatures[i]);
-        ID3D10Blob_Release(runner->d3d_blobs[i]);
-        runner->d3d_blobs[i] = NULL;
+        if (runner->d3d_blobs[i])
+        {
+            ID3D10Blob_Release(runner->d3d_blobs[i]);
+            runner->d3d_blobs[i] = NULL;
+        }
     }
+
+    runner->signature_valid = 0;
+}
+
+static unsigned int get_matrix_pack_order(unsigned int options)
+{
+    if (options & D3DCOMPILE_PACK_MATRIX_ROW_MAJOR)
+        return VKD3D_SHADER_COMPILE_OPTION_PACK_MATRIX_ROW_MAJOR;
+    if (options & D3DCOMPILE_PACK_MATRIX_COLUMN_MAJOR)
+        return VKD3D_SHADER_COMPILE_OPTION_PACK_MATRIX_COLUMN_MAJOR;
+    return 0;
+}
+
+static unsigned int get_backward_compatibility(unsigned int options)
+{
+    if (options & D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY)
+        return VKD3D_SHADER_COMPILE_OPTION_BACKCOMPAT_MAP_SEMANTIC_NAMES
+                | VKD3D_SHADER_COMPILE_OPTION_BACKCOMPAT_ALLOW_HALF_GLOBALS;
+    return VKD3D_SHADER_COMPILE_OPTION_CONST_GLOBAL_UNIFORMS;
+}
+
+static unsigned int get_ieee_754_fp(unsigned int options)
+{
+    if (options & D3DCOMPILE_IEEE_STRICTNESS)
+        return 1;
+    return 0;
 }
 
 static void init_compile_options(struct vulkan_shader_runner *runner)
@@ -549,55 +646,94 @@ static void init_compile_options(struct vulkan_shader_runner *runner)
         vulkan_shader_runner_add_compile_option(runner,
                 VKD3D_SHADER_COMPILE_OPTION_DENORMAL_MODE_F64, VKD3D_SHADER_DENORMAL_MODE_ANY);
     }
+    vulkan_shader_runner_add_compile_option(runner,
+            VKD3D_SHADER_COMPILE_OPTION_PACK_MATRIX_ORDER, get_matrix_pack_order(runner->r.compile_options));
+    vulkan_shader_runner_add_compile_option(runner,
+            VKD3D_SHADER_COMPILE_OPTION_BACKWARD_COMPATIBILITY, get_backward_compatibility(runner->r.compile_options));
+    vulkan_shader_runner_add_compile_option(runner,
+            VKD3D_SHADER_COMPILE_OPTION_IEEE_754_FP, get_ieee_754_fp(runner->r.compile_options));
 }
 
-static bool compile_hlsl_and_scan(struct vulkan_shader_runner *runner, enum shader_type type)
+static void init_parameters(struct vulkan_shader_runner *runner)
 {
-    struct vkd3d_shader_parameter_info parameter_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_PARAMETER_INFO};
-    struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
-    struct vkd3d_shader_parameter1 parameters[1];
-    enum vkd3d_result ret;
+    unsigned int i;
 
-    init_compile_options(runner);
+    vulkan_shader_runner_clear_parameters(runner);
 
-    if (!(runner->d3d_blobs[type] = compile_hlsl(&runner->r, type)))
-        return false;
+    vulkan_shader_runner_add_parameter_imm_u32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_RASTERIZER_SAMPLE_COUNT, runner->r.sample_count);
+    vulkan_shader_runner_add_parameter_imm_u32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_ALPHA_TEST_FUNC, runner->r.alpha_test_func);
+    vulkan_shader_runner_add_parameter_imm_f32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_ALPHA_TEST_REF, runner->r.alpha_test_ref);
+    vulkan_shader_runner_add_parameter_imm_u32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_FLAT_INTERPOLATION, runner->r.flat_shading);
+    vulkan_shader_runner_add_parameter_imm_u32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_CLIP_PLANE_MASK, runner->r.clip_plane_mask);
 
-    info.next = &parameter_info;
-    info.source.code = ID3D10Blob_GetBufferPointer(runner->d3d_blobs[type]);
-    info.source.size = ID3D10Blob_GetBufferSize(runner->d3d_blobs[type]);
-    if (runner->r.shader_model < SHADER_MODEL_4_0)
-        info.source_type = VKD3D_SHADER_SOURCE_D3D_BYTECODE;
-    else if (runner->r.minimum_shader_model < SHADER_MODEL_6_0)
-        info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
-    else
-        info.source_type = VKD3D_SHADER_SOURCE_DXBC_DXIL;
-    info.target_type = VKD3D_SHADER_TARGET_SPIRV_BINARY;
-    info.options = runner->compile_options.elements;
-    info.option_count = runner->compile_options.count;
-
-    parameter_info.next = &runner->signatures[type];
-    parameter_info.parameter_count = ARRAY_SIZE(parameters);
-    parameter_info.parameters = parameters;
-
-    parameters[0].name = VKD3D_SHADER_PARAMETER_NAME_FOG_FRAGMENT_MODE;
-    parameters[0].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[0].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[0].u.immediate_constant.u.u32 = get_fog_fragment_mode(runner->r.fog_mode);
-
-    runner->signatures[type].type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO;
-    runner->signatures[type].next = NULL;
-    if ((ret = vkd3d_shader_scan(&info, NULL)) < 0)
+    for (i = 0; i < 8; ++i)
     {
-        ID3D10Blob_Release(runner->d3d_blobs[type]);
-        runner->d3d_blobs[type] = NULL;
-        return false;
+        vulkan_shader_runner_add_parameter_imm_f32v4(runner,
+                VKD3D_SHADER_PARAMETER_NAME_CLIP_PLANE_0 + i, &runner->r.clip_planes[i]);
     }
 
-    return true;
+    vulkan_shader_runner_add_parameter_imm_f32(runner, VKD3D_SHADER_PARAMETER_NAME_POINT_SIZE, runner->r.point_size);
+    vulkan_shader_runner_add_parameter_imm_f32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_POINT_SIZE_MIN, runner->r.point_size_min);
+    vulkan_shader_runner_add_parameter_imm_f32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_POINT_SIZE_MAX, runner->r.point_size_max);
+    vulkan_shader_runner_add_parameter_imm_u32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_POINT_SPRITE, runner->r.point_sprite);
+    vulkan_shader_runner_add_parameter_imm_f32v4(runner,
+            VKD3D_SHADER_PARAMETER_NAME_FOG_COLOUR, &runner->r.fog_colour);
+    vulkan_shader_runner_add_parameter_imm_u32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_FOG_FRAGMENT_MODE, get_fog_fragment_mode(runner->r.fog_mode));
+
+    switch (runner->r.fog_mode)
+    {
+        case FOG_MODE_NONE:
+            vulkan_shader_runner_add_parameter_imm_f32(runner, VKD3D_SHADER_PARAMETER_NAME_FOG_END, 0.0f);
+            vulkan_shader_runner_add_parameter_imm_f32(runner, VKD3D_SHADER_PARAMETER_NAME_FOG_SCALE, -1.0f);
+            break;
+
+        case FOG_MODE_LINEAR:
+            vulkan_shader_runner_add_parameter_imm_f32(runner, VKD3D_SHADER_PARAMETER_NAME_FOG_END, runner->r.fog_end);
+            vulkan_shader_runner_add_parameter_imm_f32(runner, VKD3D_SHADER_PARAMETER_NAME_FOG_SCALE,
+                    1.0 / (runner->r.fog_end - runner->r.fog_start));
+            break;
+
+        case FOG_MODE_EXP:
+            vulkan_shader_runner_add_parameter_imm_f32(runner,
+                    VKD3D_SHADER_PARAMETER_NAME_FOG_SCALE, runner->r.fog_density * LOG2_E);
+            break;
+
+        case FOG_MODE_EXP2:
+            vulkan_shader_runner_add_parameter_imm_f32(runner,
+                    VKD3D_SHADER_PARAMETER_NAME_FOG_SCALE, runner->r.fog_density * SQRT_LOG2_E);
+            break;
+
+        case FOG_MODE_DISABLE:
+            break;
+    }
+
+    vulkan_shader_runner_add_parameter_imm_u32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_FOG_SOURCE, get_fog_source(&runner->r));
+
+    for (i = 0; i < 6; ++i)
+    {
+        vulkan_shader_runner_add_parameter_imm_f32v4(runner,
+                VKD3D_SHADER_PARAMETER_NAME_BUMP_MATRIX_0 + i, (struct vec4 *)runner->r.bump[i].matrix);
+        vulkan_shader_runner_add_parameter_imm_f32(runner,
+                VKD3D_SHADER_PARAMETER_NAME_BUMP_LUMINANCE_SCALE_0 + i, runner->r.bump[i].luminance_scale);
+        vulkan_shader_runner_add_parameter_imm_f32(runner,
+                VKD3D_SHADER_PARAMETER_NAME_BUMP_LUMINANCE_OFFSET_0 + i, runner->r.bump[i].luminance_offset);
+    }
+
+    vulkan_shader_runner_add_parameter_imm_u32(runner,
+            VKD3D_SHADER_PARAMETER_NAME_PROJECTED_TEXTURE_MASK, runner->r.projected_texture_mask);
 }
 
-static bool compile_d3d_code(struct vulkan_shader_runner *runner,
+static bool compile_shader(struct vulkan_shader_runner *runner,
         enum shader_type type, struct vkd3d_shader_code *spirv)
 {
     struct vkd3d_shader_d3dbc_source_info d3dbc_source_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_D3DBC_SOURCE_INFO};
@@ -605,50 +741,55 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
     struct vkd3d_shader_spirv_target_info spirv_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO};
     struct vkd3d_shader_interface_info interface_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_INTERFACE_INFO};
     struct vkd3d_shader_parameter_info parameter_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_PARAMETER_INFO};
+    struct vkd3d_shader_hlsl_source_info hlsl_info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO};
     struct vkd3d_shader_compile_info info = {.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO};
     struct vkd3d_shader_push_constant_buffer push_constants[MAX_UNIFORM_BUFFERS];
     struct vkd3d_shader_resource_binding bindings[MAX_RESOURCES + MAX_SAMPLERS];
     enum vkd3d_shader_spirv_extension spirv_extensions[5];
     struct vkd3d_shader_varying_map varying_map[12];
     struct vkd3d_shader_resource_binding *binding;
-    struct vkd3d_shader_parameter1 parameters[41];
     uint32_t offset, size;
+    char profile[7];
     unsigned int i;
     char *messages;
     int ret;
 
-    init_compile_options(runner);
-
     info.next = &spirv_info;
-    info.source.code = ID3D10Blob_GetBufferPointer(runner->d3d_blobs[type]);
-    info.source.size = ID3D10Blob_GetBufferSize(runner->d3d_blobs[type]);
-    if (runner->r.shader_model < SHADER_MODEL_4_0)
-        info.source_type = VKD3D_SHADER_SOURCE_D3D_BYTECODE;
-    else if (runner->r.minimum_shader_model < SHADER_MODEL_6_0)
-        info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
+    if (runner->language == HLSL && runner->r.shader_format[type] == SOURCE_FORMAT_HLSL)
+    {
+        hlsl_info.next = info.next;
+        sprintf(profile, "%s_%s", shader_type_string(type), shader_model_string(runner->r.shader_model));
+        hlsl_info.profile = profile;
+
+        info.next = &hlsl_info;
+        info.source.code = runner->r.shader_source[type];
+        info.source.size = strlen(info.source.code);
+        info.source_type = VKD3D_SHADER_SOURCE_HLSL;
+    }
     else
-        info.source_type = VKD3D_SHADER_SOURCE_DXBC_DXIL;
+    {
+        /* If we're not compiling HLSL directly to SPIR-V, we need to compile
+         * to d3dbc/TPF/DXIL first. */
+        if (!(runner->d3d_blobs[type] = compile_hlsl(&runner->r, type)))
+            return false;
+        info.source.code = ID3D10Blob_GetBufferPointer(runner->d3d_blobs[type]);
+        info.source.size = ID3D10Blob_GetBufferSize(runner->d3d_blobs[type]);
+        if (runner->r.shader_model < SHADER_MODEL_4_0)
+            info.source_type = VKD3D_SHADER_SOURCE_D3D_BYTECODE;
+        else if (runner->r.shader_model < SHADER_MODEL_6_0)
+            info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
+        else
+            info.source_type = VKD3D_SHADER_SOURCE_DXBC_DXIL;
+    }
     info.target_type = VKD3D_SHADER_TARGET_SPIRV_BINARY;
     info.options = runner->compile_options.elements;
     info.option_count = runner->compile_options.count;
     info.log_level = VKD3D_SHADER_LOG_WARNING;
 
-    if (type == SHADER_TYPE_VS && info.source_type == VKD3D_SHADER_SOURCE_D3D_BYTECODE)
+    if (type == SHADER_TYPE_PS && info.source_type == VKD3D_SHADER_SOURCE_D3D_BYTECODE)
     {
-        info.next = &varying_map_info;
-
-        varying_map_info.next = &spirv_info;
-        varying_map_info.varying_map = varying_map;
-        vkd3d_shader_build_varying_map(&runner->signatures[SHADER_TYPE_VS].output,
-                &runner->signatures[SHADER_TYPE_PS].input, &varying_map_info.varying_count, varying_map);
-        ok(varying_map_info.varying_count <= ARRAY_SIZE(varying_map),
-                "Got unexpected count %u.\n", varying_map_info.varying_count);
-    }
-    else if (type == SHADER_TYPE_PS && info.source_type == VKD3D_SHADER_SOURCE_D3D_BYTECODE)
-    {
+        d3dbc_source_info.next = info.next;
         info.next = &d3dbc_source_info;
-
-        d3dbc_source_info.next = &spirv_info;
 
         for (i = 0; i < runner->r.resource_count; ++i)
         {
@@ -735,138 +876,47 @@ static bool compile_d3d_code(struct vulkan_shader_runner *runner,
     interface_info.push_constant_buffer_count = ARRAY_SIZE(push_constants);
     interface_info.push_constant_buffers = push_constants;
 
-    parameters[0].name = VKD3D_SHADER_PARAMETER_NAME_RASTERIZER_SAMPLE_COUNT;
-    parameters[0].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[0].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[0].u.immediate_constant.u.u32 = runner->r.sample_count;
+    parameter_info.parameters = runner->parameters.elements;
+    parameter_info.parameter_count = runner->parameters.count;
 
-    parameters[1].name = VKD3D_SHADER_PARAMETER_NAME_ALPHA_TEST_FUNC;
-    parameters[1].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[1].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[1].u.immediate_constant.u.u32 = runner->r.alpha_test_func;
+    runner->signatures[type].next = info.next;
+    runner->signatures[type].type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_SIGNATURE_INFO;
+    info.next = &runner->signatures[type];
 
-    parameters[2].name = VKD3D_SHADER_PARAMETER_NAME_ALPHA_TEST_REF;
-    parameters[2].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[2].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
-    parameters[2].u.immediate_constant.u.f32 = runner->r.alpha_test_ref;
-
-    parameters[3].name = VKD3D_SHADER_PARAMETER_NAME_FLAT_INTERPOLATION;
-    parameters[3].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[3].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[3].u.immediate_constant.u.u32 = runner->r.flat_shading;
-
-    parameters[4].name = VKD3D_SHADER_PARAMETER_NAME_CLIP_PLANE_MASK;
-    parameters[4].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[4].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[4].u.immediate_constant.u.u32 = runner->r.clip_plane_mask;
-
-    for (i = 0; i < 8; ++i)
+    /* For d3dbc shaders we need the vertex shader output signature to build
+     * the varying map. */
+    if (type == SHADER_TYPE_VS && runner->r.shader_model < SHADER_MODEL_4_0)
     {
-        parameters[5 + i].name = VKD3D_SHADER_PARAMETER_NAME_CLIP_PLANE_0 + i;
-        parameters[5 + i].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-        parameters[5 + i].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32_VEC4;
-        memcpy(parameters[5 + i].u.immediate_constant.u.f32_vec4, &runner->r.clip_planes[i], 4 * sizeof(float));
+        /* If fragment shader compilation failed, we won't have its input
+         * signature here either. */
+        if (!(runner->signature_valid & (1u << SHADER_TYPE_PS)) || (ret = vkd3d_shader_scan(&info, NULL)) < 0)
+            return false;
+        runner->signature_valid |= (1u << type);
+
+        varying_map_info.next = runner->signatures[type].next;
+        varying_map_info.varying_map = varying_map;
+        info.next = &varying_map_info;
+
+        vkd3d_shader_build_varying_map(&runner->signatures[SHADER_TYPE_VS].output,
+                &runner->signatures[SHADER_TYPE_PS].input, &varying_map_info.varying_count, varying_map);
+        ok(varying_map_info.varying_count <= ARRAY_SIZE(varying_map),
+                "Got unexpected count %u.\n", varying_map_info.varying_count);
     }
-
-    parameters[13].name = VKD3D_SHADER_PARAMETER_NAME_POINT_SIZE;
-    parameters[13].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[13].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
-    parameters[13].u.immediate_constant.u.f32 = runner->r.point_size;
-
-    parameters[14].name = VKD3D_SHADER_PARAMETER_NAME_POINT_SIZE_MIN;
-    parameters[14].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[14].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
-    parameters[14].u.immediate_constant.u.f32 = runner->r.point_size_min;
-
-    parameters[15].name = VKD3D_SHADER_PARAMETER_NAME_POINT_SIZE_MAX;
-    parameters[15].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[15].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
-    parameters[15].u.immediate_constant.u.f32 = runner->r.point_size_max;
-
-    parameters[16].name = VKD3D_SHADER_PARAMETER_NAME_POINT_SPRITE;
-    parameters[16].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[16].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[16].u.immediate_constant.u.u32 = runner->r.point_sprite;
-
-    parameters[17].name = VKD3D_SHADER_PARAMETER_NAME_FOG_COLOUR;
-    parameters[17].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[17].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32_VEC4;
-    memcpy(parameters[17].u.immediate_constant.u.f32_vec4, &runner->r.fog_colour, sizeof(struct vec4));
-
-    parameters[18].name = VKD3D_SHADER_PARAMETER_NAME_FOG_FRAGMENT_MODE;
-    parameters[18].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[18].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[18].u.immediate_constant.u.u32 = get_fog_fragment_mode(runner->r.fog_mode);
-
-    parameters[19].name = VKD3D_SHADER_PARAMETER_NAME_FOG_END;
-    parameters[19].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[19].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
-
-    parameters[20].name = VKD3D_SHADER_PARAMETER_NAME_FOG_SCALE;
-    parameters[20].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[20].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
-
-    switch (runner->r.fog_mode)
-    {
-        case FOG_MODE_NONE:
-            parameters[19].u.immediate_constant.u.f32 = 0.0f;
-            parameters[20].u.immediate_constant.u.f32 = -1.0f;
-            break;
-
-        case FOG_MODE_LINEAR:
-            parameters[19].u.immediate_constant.u.f32 = runner->r.fog_end;
-            parameters[20].u.immediate_constant.u.f32 = 1.0 / (runner->r.fog_end - runner->r.fog_start);
-            break;
-
-        case FOG_MODE_EXP:
-            parameters[20].u.immediate_constant.u.f32 = runner->r.fog_density * LOG2_E;
-            break;
-
-        case FOG_MODE_EXP2:
-            parameters[20].u.immediate_constant.u.f32 = runner->r.fog_density * SQRT_LOG2_E;
-            break;
-
-        case FOG_MODE_DISABLE:
-            break;
-    }
-
-    parameters[21].name = VKD3D_SHADER_PARAMETER_NAME_FOG_SOURCE;
-    parameters[21].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[21].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[21].u.immediate_constant.u.u32 = get_fog_source(&runner->r);
-
-    for (i = 0; i < 6; ++i)
-    {
-        parameters[22 + i].name = VKD3D_SHADER_PARAMETER_NAME_BUMP_MATRIX_0 + i;
-        parameters[22 + i].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-        parameters[22 + i].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32_VEC4;
-        memcpy(parameters[22 + i].u.immediate_constant.u.f32_vec4, runner->r.bump[i].matrix, sizeof(struct vec4));
-
-        parameters[28 + i].name = VKD3D_SHADER_PARAMETER_NAME_BUMP_LUMINANCE_SCALE_0 + i;
-        parameters[28 + i].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-        parameters[28 + i].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
-        parameters[28 + i].u.immediate_constant.u.f32 = runner->r.bump[i].luminance_scale;
-
-        parameters[34 + i].name = VKD3D_SHADER_PARAMETER_NAME_BUMP_LUMINANCE_OFFSET_0 + i;
-        parameters[34 + i].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-        parameters[34 + i].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_FLOAT32;
-        parameters[34 + i].u.immediate_constant.u.f32 = runner->r.bump[i].luminance_offset;
-    }
-
-    parameters[40].name = VKD3D_SHADER_PARAMETER_NAME_PROJECTED_TEXTURE_MASK;
-    parameters[40].type = VKD3D_SHADER_PARAMETER_TYPE_IMMEDIATE_CONSTANT;
-    parameters[40].data_type = VKD3D_SHADER_PARAMETER_DATA_TYPE_UINT32;
-    parameters[40].u.immediate_constant.u.u32 = runner->r.projected_texture_mask;
-
-    parameter_info.parameter_count = ARRAY_SIZE(parameters);
-    parameter_info.parameters = parameters;
 
     ret = vkd3d_shader_compile(&info, spirv, &messages);
     if (messages && vkd3d_test_state.debug_level)
         trace("%s\n", messages);
     vkd3d_shader_free_messages(messages);
     if (ret)
+    {
+        if (runner->signature_valid & (1u << type))
+        {
+            vkd3d_shader_free_scan_signature_info(&runner->signatures[type]);
+            runner->signature_valid &= ~(1u << type);
+        }
         return false;
+    }
+    runner->signature_valid |= (1u << type);
 
     return true;
 }
@@ -878,7 +928,7 @@ static bool create_shader_stage(struct vulkan_shader_runner *runner,
     const struct vulkan_test_context *context = &runner->context;
     struct vkd3d_shader_code spirv;
 
-    if (!compile_d3d_code(runner, type, &spirv))
+    if (!compile_shader(runner, type, &spirv))
         return false;
 
     memset(stage_info, 0, sizeof(*stage_info));
@@ -1025,26 +1075,14 @@ static VkPipeline create_graphics_pipeline(struct vulkan_shader_runner *runner, 
     VkResult vr;
     int ret;
 
-    ret = compile_hlsl_and_scan(runner, SHADER_TYPE_VS);
-    ret &= compile_hlsl_and_scan(runner, SHADER_TYPE_PS);
-    if (runner->r.shader_source[SHADER_TYPE_HS])
-    {
-        ret &= compile_hlsl_and_scan(runner, SHADER_TYPE_HS);
-        ret &= compile_hlsl_and_scan(runner, SHADER_TYPE_DS);
-    }
-    if (runner->r.shader_source[SHADER_TYPE_GS])
-        ret &= compile_hlsl_and_scan(runner, SHADER_TYPE_GS);
-
-    if (!ret)
-    {
-        trace("Failed to compile HLSL shader(s).\n");
-        free_d3d_blobs(runner);
-        return VK_NULL_HANDLE;
-    }
+    init_compile_options(runner);
+    init_parameters(runner);
 
     memset(stage_desc, 0, sizeof(stage_desc));
-    ret = create_shader_stage(runner, &stage_desc[stage_count++], SHADER_TYPE_VS, VK_SHADER_STAGE_VERTEX_BIT);
-    ret &= create_shader_stage(runner, &stage_desc[stage_count++], SHADER_TYPE_PS, VK_SHADER_STAGE_FRAGMENT_BIT);
+    /* Create the fragment stage before the vertex stage; for d3dbc shaders we
+     * need the fragment shader input signature to build the varying map. */
+    ret = create_shader_stage(runner, &stage_desc[stage_count++], SHADER_TYPE_PS, VK_SHADER_STAGE_FRAGMENT_BIT);
+    ret &= create_shader_stage(runner, &stage_desc[stage_count++], SHADER_TYPE_VS, VK_SHADER_STAGE_VERTEX_BIT);
 
     if (runner->r.shader_source[SHADER_TYPE_HS])
     {
@@ -1229,12 +1267,8 @@ static VkPipeline create_compute_pipeline(struct vulkan_shader_runner *runner, V
     VkResult vr;
     bool ret;
 
-    ret = compile_hlsl_and_scan(runner, SHADER_TYPE_CS);
-    if (!ret)
-    {
-        trace("Failed to compile HLSL shader.\n");
-        return VK_NULL_HANDLE;
-    }
+    init_compile_options(runner);
+    init_parameters(runner);
 
     ret = create_shader_stage(runner, &pipeline_desc.stage, SHADER_TYPE_CS, VK_SHADER_STAGE_COMPUTE_BIT);
     if (!ret)
@@ -2407,47 +2441,70 @@ out_destroy_context:
 
 static void vulkan_shader_runner_cleanup(struct vulkan_shader_runner *runner)
 {
+    free(runner->parameters.elements);
     free(runner->compile_options.elements);
     vulkan_test_context_destroy(&runner->context);
 }
 
+static void run_tests(struct vulkan_shader_runner *runner, enum shading_language language,
+        void *dxc_compiler, enum shader_model minimum_shader_model, enum shader_model maximum_shader_model)
+{
+    struct shader_runner_caps *caps = &runner->caps;
+
+    runner->language = language;
+    switch (language)
+    {
+        case D3DBC:
+            caps->runner = "Vulkan/d3dbc";
+            break;
+        case DXIL:
+            caps->runner = "Vulkan/dxil";
+            break;
+        case HLSL:
+            caps->runner = "Vulkan/HLSL";
+            break;
+        case TPF:
+            caps->runner = "Vulkan/tpf";
+            break;
+    }
+    caps->compiler = language == DXIL ? "dxcompiler" : HLSL_COMPILER;
+    caps->minimum_shader_model = minimum_shader_model;
+    caps->maximum_shader_model = maximum_shader_model;
+    /* Fog requires remapping, which is only correct for sm<4. */
+    caps->shader_caps[SHADER_CAP_FOG] = maximum_shader_model < SHADER_MODEL_4_0;
+    caps->tags[SHADER_RUNNER_TAG_D3DBC].present = language == D3DBC;
+    caps->tags[SHADER_RUNNER_TAG_TPF].present = language == TPF;
+    run_shader_tests(&runner->r, caps, &vulkan_runner_ops, dxc_compiler);
+}
+
 void run_shader_tests_vulkan(void *dxc_compiler)
 {
+    bool skip_d3dbc, skip_tpf, skip_dxil, skip_spirv_sm2, skip_spirv_sm4;
     struct vulkan_shader_runner runner = {0};
-    bool skip_sm2 = test_skipping_execution("Vulkan", HLSL_COMPILER, SHADER_MODEL_2_0, SHADER_MODEL_3_0);
-    bool skip_sm4 = test_skipping_execution("Vulkan", HLSL_COMPILER, SHADER_MODEL_4_0, SHADER_MODEL_5_1);
-    bool skip_sm6 = test_skipping_execution("Vulkan", "dxcompiler", SHADER_MODEL_6_0, SHADER_MODEL_MAX);
 
-    if (skip_sm2 && skip_sm4 && (skip_sm6 || !dxc_compiler))
+    skip_spirv_sm2 = test_skipping_execution("Vulkan/HLSL",  HLSL_COMPILER, SHADER_MODEL_2_0, SHADER_MODEL_3_0);
+    skip_d3dbc     = test_skipping_execution("Vulkan/d3dbc", HLSL_COMPILER, SHADER_MODEL_2_0, SHADER_MODEL_3_0);
+    skip_spirv_sm4 = test_skipping_execution("Vulkan/HLSL",  HLSL_COMPILER, SHADER_MODEL_4_0, SHADER_MODEL_5_1);
+    skip_tpf       = test_skipping_execution("Vulkan/tpf",   HLSL_COMPILER, SHADER_MODEL_4_0, SHADER_MODEL_5_1);
+    skip_dxil      = test_skipping_execution("Vulkan/dxil",  "dxcompiler",  SHADER_MODEL_6_0, SHADER_MODEL_MAX)
+            || !dxc_compiler;
+
+    if (skip_spirv_sm2 && skip_d3dbc && skip_spirv_sm4 && skip_tpf && skip_dxil)
         return;
 
     if (!init_vulkan_runner(&runner))
         return;
 
-    if (!skip_sm2)
-    {
-        runner.caps.minimum_shader_model = SHADER_MODEL_2_0;
-        runner.caps.maximum_shader_model = SHADER_MODEL_3_0;
-        run_shader_tests(&runner.r, &runner.caps, &vulkan_runner_ops, NULL);
-    }
-
-    /* Fog requires remapping, which is only correct for sm1. */
-    runner.caps.shader_caps[SHADER_CAP_FOG] = false;
-
-    if (!skip_sm4)
-    {
-        runner.caps.minimum_shader_model = SHADER_MODEL_4_0;
-        runner.caps.maximum_shader_model = SHADER_MODEL_5_1;
-        run_shader_tests(&runner.r, &runner.caps, &vulkan_runner_ops, NULL);
-    }
-
-    if (dxc_compiler && !skip_sm6)
-    {
-        runner.caps.compiler = "dxcompiler";
-        runner.caps.minimum_shader_model = SHADER_MODEL_6_0;
-        runner.caps.maximum_shader_model = SHADER_MODEL_MAX;
-        run_shader_tests(&runner.r, &runner.caps, &vulkan_runner_ops, dxc_compiler);
-    }
+    if (!skip_spirv_sm2)
+        run_tests(&runner, HLSL, NULL, SHADER_MODEL_2_0, SHADER_MODEL_3_0);
+    if (!skip_d3dbc)
+        run_tests(&runner, D3DBC, NULL, SHADER_MODEL_2_0, SHADER_MODEL_3_0);
+    if (!skip_spirv_sm4)
+        run_tests(&runner, HLSL, NULL, SHADER_MODEL_4_0, SHADER_MODEL_5_1);
+    if (!skip_tpf)
+        run_tests(&runner, TPF, NULL, SHADER_MODEL_4_0, SHADER_MODEL_5_1);
+    if (!skip_dxil)
+        run_tests(&runner, DXIL, dxc_compiler, SHADER_MODEL_6_0, SHADER_MODEL_MAX);
 
     vulkan_shader_runner_cleanup(&runner);
 }

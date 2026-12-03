@@ -118,21 +118,6 @@ static const char *const sm_strings_dot[] =
     [SHADER_MODEL_6_6] = "6.6",
 };
 
-static const char *const sm_strings_underscore[] =
-{
-    [SHADER_MODEL_2_0] = "2_0",
-    [SHADER_MODEL_3_0] = "3_0",
-    [SHADER_MODEL_4_0] = "4_0",
-    [SHADER_MODEL_4_1] = "4_1",
-    [SHADER_MODEL_5_0] = "5_0",
-    [SHADER_MODEL_5_1] = "5_1",
-    [SHADER_MODEL_6_0] = "6_0",
-    [SHADER_MODEL_6_1] = "6_1",
-    [SHADER_MODEL_6_2] = "6_2",
-    [SHADER_MODEL_6_5] = "6_5",
-    [SHADER_MODEL_6_6] = "6_6",
-};
-
 void fatal_error(const char *format, ...)
 {
     unsigned int i;
@@ -206,6 +191,7 @@ static const char * const shader_runner_tag_names[SHADER_RUNNER_TAG_COUNT] =
     [SHADER_RUNNER_TAG_D3D11]             = "d3d11",
     [SHADER_RUNNER_TAG_D3D12]             = "d3d12",
     [SHADER_RUNNER_TAG_D3D9]              = "d3d9",
+    [SHADER_RUNNER_TAG_D3DBC]             = "d3dbc",
     [SHADER_RUNNER_TAG_GLSL]              = "glsl",
     [SHADER_RUNNER_TAG_INTEL]             = "intel",
     [SHADER_RUNNER_TAG_LLVM]              = "llvm",
@@ -219,6 +205,7 @@ static const char * const shader_runner_tag_names[SHADER_RUNNER_TAG_COUNT] =
     [SHADER_RUNNER_TAG_RADEONSI]          = "radeonsi",
     [SHADER_RUNNER_TAG_RADV]              = "radv",
     [SHADER_RUNNER_TAG_SPIRV]             = "spirv",
+    [SHADER_RUNNER_TAG_TPF]               = "tpf",
     [SHADER_RUNNER_TAG_VULKAN]            = "vulkan",
     [SHADER_RUNNER_TAG_WARP]              = "warp",
     [SHADER_RUNNER_TAG_WINDOWS]           = "windows",
@@ -2462,6 +2449,27 @@ static HRESULT map_special_hrs(HRESULT hr)
     return hr;
 }
 
+const char *shader_model_string(enum shader_model model)
+{
+    static const char *const shader_models[] =
+    {
+        [SHADER_MODEL_2_0] = "2_0",
+        [SHADER_MODEL_3_0] = "3_0",
+        [SHADER_MODEL_4_0] = "4_0",
+        [SHADER_MODEL_4_1] = "4_1",
+        [SHADER_MODEL_5_0] = "5_0",
+        [SHADER_MODEL_5_1] = "5_1",
+        [SHADER_MODEL_6_0] = "6_0",
+        [SHADER_MODEL_6_1] = "6_1",
+        [SHADER_MODEL_6_2] = "6_2",
+        [SHADER_MODEL_6_5] = "6_5",
+        [SHADER_MODEL_6_6] = "6_6",
+    };
+
+    assert(model < ARRAY_SIZE(shader_models));
+    return shader_models[model];
+}
+
 const char *shader_type_string(enum shader_type type)
 {
     static const char *const shader_types[] =
@@ -2592,7 +2600,7 @@ ID3D10Blob *compile_hlsl(const struct shader_runner *runner, enum shader_type ty
     if (runner->shader_model >= SHADER_MODEL_5_1)
         options &= ~D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY;
 
-    sprintf(profile, "%s_%s", shader_type_string(type), sm_strings_underscore[runner->shader_model]);
+    sprintf(profile, "%s_%s", shader_type_string(type), shader_model_string(runner->shader_model));
 
     switch (runner->shader_format[type])
     {
@@ -2679,7 +2687,7 @@ static void compile_shader(struct shader_runner *runner, const char *source,
     if (model >= SHADER_MODEL_5_1)
         options &= ~D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY;
 
-    sprintf(profile, "%s_%s", shader_type_string(type), sm_strings_underscore[model]);
+    sprintf(profile, "%s_%s", shader_type_string(type), shader_model_string(model));
 
     if (use_dxcompiler)
     {

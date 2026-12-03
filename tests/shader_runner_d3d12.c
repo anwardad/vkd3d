@@ -1373,6 +1373,7 @@ static void d3d12_runner_init_caps(struct d3d12_shader_runner *runner,
     runner->caps.shader_caps[SHADER_CAP_NATIVE_16_BIT] = options4.Native16BitShaderOpsSupported;
 
     runner->caps.tags[SHADER_RUNNER_TAG_D3D12].present = true;
+    runner->caps.tags[SHADER_RUNNER_TAG_TPF].present = minimum_shader_model < SHADER_MODEL_6_0;
 
     runner->caps.tags[SHADER_RUNNER_TAG_MVK].present = get_mvk_device_version(device,
             &runner->caps.tags[SHADER_RUNNER_TAG_MVK].major, &runner->caps.tags[SHADER_RUNNER_TAG_MVK].minor,

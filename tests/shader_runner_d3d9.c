@@ -169,6 +169,7 @@ static bool init_test_context(struct d3d9_shader_runner *runner)
             &runner->caps.tags[SHADER_RUNNER_TAG_D3D9].minor,
             &runner->caps.tags[SHADER_RUNNER_TAG_D3D9].patch, NULL))
         fatal_error("Cannot query d3d9.dll version.\n");
+    runner->caps.tags[SHADER_RUNNER_TAG_D3DBC].present = true;
 
     if (identifier.VendorId == 0x1414 && identifier.DeviceId == 0x008c)
     {

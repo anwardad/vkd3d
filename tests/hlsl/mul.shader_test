@@ -968,7 +968,7 @@ write cbv-0 (28) f32(2.9, 3.0, 3.1, 3.2)
 write cbv-0 (32) f32(3.3, 3.4, 3.5, 3.6)
 write cbv-0 (36) f32(3.3, 3.4, 3.5, 3.6)
 draw quad
-todo((radv & mesa<26 | mvk) & sm<4 | opengl & !radeonsi | mvk<1.4.0 | msl) probe (0, 0) f32(0, 0, 0, 0)
+todo((radv & mesa<26) & sm<4 | mvk & (d3dbc | sm=2) | opengl & !radeonsi | (mvk<1.4.0 & tpf) | msl) probe (0, 0) f32(0, 0, 0, 0)
 
 [pixel-shader]
 row_major float2x3 aa, a;
