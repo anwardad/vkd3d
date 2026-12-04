@@ -3546,6 +3546,16 @@ VKD3D_SHADER_API int vkd3d_shader_preprocess(const struct vkd3d_shader_compile_i
 VKD3D_SHADER_API void vkd3d_shader_set_log_callback(PFN_vkd3d_log callback);
 
 /**
+ * Retrieve the pointer to the debug callback set with
+ * vkd3d_shader_set_log_callback(), or NULL if it hasn't been set.
+ *
+ * \return A function pointer.
+ *
+ * \since 2.3
+ */
+VKD3D_SHADER_API PFN_vkd3d_log vkd3d_shader_get_log_callback(void);
+
+/**
  * Free the contents of a vkd3d_shader_dxbc_desc structure allocated by
  * another vkd3d-shader function, such as vkd3d_shader_parse_dxbc().
  *

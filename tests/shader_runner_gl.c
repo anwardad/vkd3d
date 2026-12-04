@@ -751,6 +751,7 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
     struct vkd3d_shader_spirv_domain_shader_target_info domain_info;
     struct vkd3d_shader_combined_resource_sampler *sampler;
     struct vkd3d_shader_scan_signature_info signature_info;
+    PFN_vkd3d_log vkd3d_shader_log_backup = vkd3d_log_noop;
     enum vkd3d_shader_spirv_extension spirv_extensions[1];
     struct vkd3d_shader_resource_binding *binding;
     struct vkd3d_shader_parameter parameters[1];
@@ -792,7 +793,15 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
     tessellation_info.type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_HULL_SHADER_TESSELLATION_INFO;
     tessellation_info.next = NULL;
 
+    /* Disable vkd3d-shader traces for the default VS shader. */
+    if (shader_type == SHADER_TYPE_VS && runner->r.default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
+
     ret = vkd3d_shader_scan(&info, &messages);
+
+    if (shader_type == SHADER_TYPE_VS && runner->r.default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
+
     if (messages && vkd3d_test_state.debug_level)
         trace("%s\n", messages);
     vkd3d_shader_free_messages(messages);
@@ -913,7 +922,15 @@ static bool compile_shader(struct gl_runner *runner, enum shader_type shader_typ
     spirv_info.parameter_count = ARRAY_SIZE(parameters);
     spirv_info.parameters = parameters;
 
+    /* Disable vkd3d-shader traces for the default VS shader. */
+    if (shader_type == SHADER_TYPE_VS && runner->r.default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
+
     ret = vkd3d_shader_compile(&info, out, &messages);
+
+    if (shader_type == SHADER_TYPE_VS && runner->r.default_vs_source)
+        vkd3d_shader_swap_log_callback(&vkd3d_shader_log_backup);
+
     if (messages && vkd3d_test_state.debug_level)
         trace("%s\n", messages);
     vkd3d_shader_free_messages(messages);

@@ -236,6 +236,11 @@ void vkd3d_dbg_set_log_callback(PFN_vkd3d_log callback)
     log_callback = callback;
 }
 
+PFN_vkd3d_log vkd3d_dbg_get_log_callback(void)
+{
+    return log_callback;
+}
+
 static char *get_buffer(void)
 {
     static char buffers[VKD3D_DEBUG_BUFFER_COUNT][VKD3D_DEBUG_BUFFER_SIZE];

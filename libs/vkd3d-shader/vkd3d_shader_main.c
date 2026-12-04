@@ -2149,6 +2149,11 @@ void vkd3d_shader_set_log_callback(PFN_vkd3d_log callback)
     vkd3d_dbg_set_log_callback(callback);
 }
 
+PFN_vkd3d_log vkd3d_shader_get_log_callback(void)
+{
+    return vkd3d_dbg_get_log_callback();
+}
+
 void vkd3d_shader_build_varying_map(const struct vkd3d_shader_signature *output_signature,
         const struct vkd3d_shader_signature *input_signature,
         unsigned int *ret_count, struct vkd3d_shader_varying_map *varyings)

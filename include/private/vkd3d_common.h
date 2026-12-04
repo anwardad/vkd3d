@@ -178,6 +178,7 @@ void vkd3d_debug_channel_printf(struct vkd3d_debug_channel *channel, const char 
         enum vkd3d_debug_class cls, const char *function, const char *fmt, ...) VKD3D_PRINTF_FUNC(5, 6);
 
 void vkd3d_dbg_set_log_callback(PFN_vkd3d_log callback);
+PFN_vkd3d_log vkd3d_dbg_get_log_callback(void);
 
 const char *vkd3d_dbg_sprintf(const char *fmt, ...) VKD3D_PRINTF_FUNC(1, 2);
 const char *vkd3d_dbg_vsprintf(const char *fmt, va_list args);
