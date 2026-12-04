@@ -289,8 +289,9 @@ void main(patch_constant_data input,
 }
 
 [test]
-if(!llvmpipe) todo(glsl | mvk & vulkan) draw 3 control point patch list 3
-if(!llvmpipe) todo(mvk) probe (0, 0, 640, 480) rgba(0.0, 1.0, 0.0, 1.0)
+% This test segfaults in the OpenGL/SPIR-V backend with Mesa 26.1.2 on Intel.
+if(!llvmpipe) if(!opengl | !mesa) todo(glsl | mvk & vulkan) draw 3 control point patch list 3
+if(!llvmpipe) if(!opengl | !mesa) todo(mvk) probe (0, 0, 640, 480) rgba(0.0, 1.0, 0.0, 1.0)
 
 [require]
 shader model >= 5.0
