@@ -1,0 +1,297 @@
+name: Build VKD3D
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+
+  # ==========================================
+  # LINUX BUILD
+  # ==========================================
+
+  build-linux:
+    name: Linux GCC
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf automake libtool pkg-config \
+            make gcc g++ flex bison perl \
+            libjson-perl spirv-headers \
+            libvulkan-dev libxcb1-dev \
+            libncurses5-dev wine64-tools
+
+      - name: Locate WIDL
+        run: |
+          WIDL_BIN=$(command -v widl || command -v widl-stable || true)
+
+          if [ -z "$WIDL_BIN" ]; then
+            WIDL_BIN=/usr/lib/wine/widl
+          fi
+
+          if [ ! -x "$WIDL_BIN" ]; then
+            echo "ERROR: WIDL not found"
+            exit 1
+          fi
+
+          echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
+          "$WIDL_BIN" --version || true
+
+      - name: Generate configure
+        run: ./autogen.sh
+
+      - name: Configure Linux
+        run: |
+          mkdir -p build-linux
+          cd build-linux
+          ../configure --prefix="$PWD/install"
+
+      - name: Compile Linux
+        run: |
+          cd build-linux
+          make -j2
+          make install
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-linux
+          path: build-linux/install/
+          if-no-files-found: error
+
+
+  # ==========================================
+  # WINDOWS CROSS COMPILATION
+  # ==========================================
+
+  build-windows:
+    name: Windows MinGW ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [ x86_64, i686 ]
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+
+      # ----------------------------------------
+      # INSTALL DEPENDENCIES
+      # ----------------------------------------
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+
+          sudo apt-get install -y \
+            autoconf automake libtool pkg-config \
+            make gcc g++ flex bison perl \
+            libjson-perl wine64-tools \
+            spirv-headers libvulkan-dev \
+            libxcb1-dev libncurses5-dev \
+            gcc-mingw-w64 mingw-w64 \
+            mingw-w64-tools git
+
+
+      # ----------------------------------------
+      # PREPARE VULKAN HEADERS
+      # ----------------------------------------
+
+      - name: Prepare Vulkan headers
+        run: |
+          set -eux
+
+          HEADER_DIR="$GITHUB_WORKSPACE/vulkan-headers"
+
+          mkdir -p "$HEADER_DIR"
+
+          cp -a /usr/include/vulkan "$HEADER_DIR/"
+          cp -a /usr/include/vk_video "$HEADER_DIR/"
+          cp -a /usr/include/spirv "$HEADER_DIR/"
+
+          test -f "$HEADER_DIR/vulkan/vulkan.h"
+          test -f "$HEADER_DIR/vulkan/vulkan_core.h"
+          test -f "$HEADER_DIR/spirv/unified1/spirv.h"
+
+          echo "VULKAN_HEADER_DIR=$HEADER_DIR" >> "$GITHUB_ENV"
+
+          echo "Vulkan headers prepared."
+
+
+      # ----------------------------------------
+      # DOWNLOAD OFFICIAL VULKAN EXPORTS
+      # ----------------------------------------
+
+      - name: Get Vulkan Loader definitions
+        run: |
+          set -eux
+
+          git clone --depth 1 \
+            https://github.com/KhronosGroup/Vulkan-Loader.git \
+            "$RUNNER_TEMP/Vulkan-Loader"
+
+          test -f "$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
+
+          echo "Vulkan export definitions downloaded."
+
+
+      # ----------------------------------------
+      # GENERATE WINDOWS IMPORT LIBRARY
+      # ----------------------------------------
+
+      - name: Generate Vulkan import library
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eux
+
+          DLLTOOL="${ARCH}-w64-mingw32-dlltool"
+
+          LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
+
+          DEF_FILE="$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
+
+          mkdir -p "$LIB_DIR"
+
+          "$DLLTOOL" \
+            --input-def "$DEF_FILE" \
+            --dllname vulkan-1.dll \
+            --output-lib "$LIB_DIR/libvulkan.a"
+
+          # Also provide the conventional Vulkan library name.
+          cp "$LIB_DIR/libvulkan.a" \
+             "$LIB_DIR/libvulkan-1.a"
+
+          test -s "$LIB_DIR/libvulkan.a"
+
+          echo "VULKAN_LIB_DIR=$LIB_DIR" >> "$GITHUB_ENV"
+
+          echo "Generated Vulkan import library:"
+          ls -lh "$LIB_DIR"
+
+
+      # ----------------------------------------
+      # TEST VULKAN LINKING
+      # ----------------------------------------
+
+      - name: Test MinGW Vulkan linking
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eux
+
+          CC="${ARCH}-w64-mingw32-gcc"
+
+          HEADER_DIR="$VULKAN_HEADER_DIR"
+          LIB_DIR="$VULKAN_LIB_DIR"
+
+          printf '#include <vulkan/vulkan.h>\nint main(void) { return vkGetInstanceProcAddr(0, "vkCreateInstance") == 0; }\n' \
+            > "$RUNNER_TEMP/vulkan-test.c"
+
+          "$CC" \
+            -I"$HEADER_DIR" \
+            "$RUNNER_TEMP/vulkan-test.c" \
+            -L"$LIB_DIR" \
+            -lvulkan \
+            -o "$RUNNER_TEMP/vulkan-test.exe"
+
+          echo "Vulkan headers and import library work."
+
+
+      # ----------------------------------------
+      # LOCATE WIDL
+      # ----------------------------------------
+
+      - name: Locate WIDL
+        run: |
+          WIDL_BIN=$(command -v widl || command -v widl-stable || true)
+
+          if [ -z "$WIDL_BIN" ]; then
+            WIDL_BIN=/usr/lib/wine/widl
+          fi
+
+          if [ ! -x "$WIDL_BIN" ]; then
+            echo "ERROR: WIDL not found"
+            exit 1
+          fi
+
+          echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
+
+          "$WIDL_BIN" --version || true
+
+
+      # ----------------------------------------
+      # GENERATE CONFIGURE
+      # ----------------------------------------
+
+      - name: Generate configure
+        run: ./autogen.sh
+
+
+      # ----------------------------------------
+      # CONFIGURE WINDOWS
+      # ----------------------------------------
+
+      - name: Configure Windows
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eux
+
+          export CPPFLAGS="-I$VULKAN_HEADER_DIR"
+          export LDFLAGS="-L$VULKAN_LIB_DIR"
+
+          mkdir -p "build-win-$ARCH"
+
+          cd "build-win-$ARCH"
+
+          ../configure \
+            --host="$ARCH-w64-mingw32" \
+            --prefix="$PWD/install" \
+            --disable-tests
+
+
+      # ----------------------------------------
+      # COMPILE WINDOWS
+      # ----------------------------------------
+
+      - name: Compile Windows
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eux
+
+          cd "build-win-$ARCH"
+
+          make -j2
+          make install
+
+
+      # ----------------------------------------
+      # UPLOAD WINDOWS ARTIFACTS
+      # ----------------------------------------
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-win-${{ matrix.arch }}
+          path: build-win-${{ matrix.arch }}/install/
+          if-no-files-found: error
