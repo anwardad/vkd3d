@@ -1,71 +1,121 @@
 name: Generate Vulkan Import Library
 
-on:
+'on':
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   generate-vulkan-lib:
+    name: Generate Vulkan import library (${{ matrix.arch }})
     runs-on: ubuntu-latest
-    env:
-      DEF_FILE: ${{ github.workspace }}/vulkan-1.def
     strategy:
+      fail-fast: false
       matrix:
         arch: [x86_64, i686]
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Generate Vulkan import library
+      - name: Install MinGW tools
         shell: bash
         run: |
-          ARCH="${{ matrix.arch }}"
-          DLLTOOL="${ARCH}-w64-mingw32-dlltool"
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            binutils-mingw-w64 \
+            gcc-mingw-w64-x86-64 \
+            gcc-mingw-w64-i686 \
+            libvulkan-dev
 
+      - name: Get the official Vulkan export definitions
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git clone --depth 1 \
+            https://github.com/KhronosGroup/Vulkan-Loader.git \
+            "$RUNNER_TEMP/Vulkan-Loader"
+
+          DEF_FILE="$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
+          test -s "$DEF_FILE"
+          echo "DEF_FILE=$DEF_FILE" >> "$GITHUB_ENV"
+
+      - name: Generate import library
+        env:
+          ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          DLLTOOL="${ARCH}-w64-mingw32-dlltool"
+          NM="${ARCH}-w64-mingw32-nm"
           LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
+
+          command -v "$DLLTOOL"
+          command -v "$NM"
+          test -s "$DEF_FILE"
           mkdir -p "$LIB_DIR"
 
-          if [ "$ARCH" = "i686" ]; then
-            DEF_FILE_32="$RUNNER_TEMP/vulkan-1-i686.def"
-
-            python3 - "$DEF_FILE" "$DEF_FILE_32" <<'PY'
-          import sys
-
-          source, destination = sys.argv[1], sys.argv[2]
-
-          with open(source, "r", encoding="utf-8") as f:
-              lines = f.readlines()
-
-          output = []
-
-          for line in lines:
-              stripped = line.strip()
-
-              if stripped.startswith("vk") and not stripped.startswith(";"):
-                  name = stripped.split()[0]
-                  output.append(f"    {name}={name}@0\n")
-              else:
-                  output.append(line)
-
-          with open(destination, "w", encoding="utf-8") as f:
-              f.writelines(output)
-          PY
-
-            "$DLLTOOL" \
-              --input-def "$DEF_FILE_32" \
-              --dllname vulkan-1.dll \
-              --add-stdcall-alias \
-              --output-lib "$LIB_DIR/libvulkan.a"
-          else
-            "$DLLTOOL" \
-              --input-def "$DEF_FILE" \
-              --dllname vulkan-1.dll \
-              --output-lib "$LIB_DIR/libvulkan.a"
-          fi
+          "$DLLTOOL" \
+            --input-def "$DEF_FILE" \
+            --dllname vulkan-1.dll \
+            --output-lib "$LIB_DIR/libvulkan.a"
 
           cp "$LIB_DIR/libvulkan.a" "$LIB_DIR/libvulkan-1.a"
+          test -s "$LIB_DIR/libvulkan.a"
 
-          echo "=== Generated Vulkan symbols ==="
-          "${ARCH}-w64-mingw32-nm" -g "$LIB_DIR/libvulkan.a" \
-            | grep -i vkGetInstanceProcAddr || true
+          echo "=== Vulkan import symbols ($ARCH) ==="
+          "$NM" -g "$LIB_DIR/libvulkan.a" | grep -i 'vkGetInstanceProcAddr'
 
-          echo "VULKAN_LIB_DIR=$LIB_DIR" >> "$GITHUB_ENV"
+      - name: Verify MinGW linking
+        env:
+          ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          CC="${ARCH}-w64-mingw32-gcc"
+          LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
+          TEST_C="$RUNNER_TEMP/vulkan-import-test.c"
+          TEST_EXE="$RUNNER_TEMP/vulkan-import-test.exe"
+          HEADER_DIR="$RUNNER_TEMP/vulkan-include"
+
+          mkdir -p "$HEADER_DIR"
+          cp -a /usr/include/vulkan "$HEADER_DIR/"
+          cp -a /usr/include/vk_video "$HEADER_DIR/"
+
+          cat > "$TEST_C" <<'C'
+          #include <vulkan/vulkan.h>
+
+          int main(void)
+          {
+              return vkGetInstanceProcAddr((VkInstance)0, "vkCreateInstance") == 0;
+          }
+          C
+
+          LINK_FLAGS=()
+          if [ "$ARCH" = "i686" ]; then
+            # Vulkan's 32-bit Windows API uses stdcall, while the loader's
+            # .def lists the undecorated exported DLL names.
+            LINK_FLAGS+=(-Wl,--enable-stdcall-fixup)
+          fi
+
+          "$CC" \
+            "$TEST_C" \
+            -I"$HEADER_DIR" \
+            -L"$LIB_DIR" \
+            -lvulkan \
+            "${LINK_FLAGS[@]}" \
+            -o "$TEST_EXE"
+
+          test -s "$TEST_EXE"
+          echo "MinGW $ARCH successfully linked against libvulkan.a"
+
+      - name: Upload import library
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-import-library-${{ matrix.arch }}
+          path: vulkan-libs/${{ matrix.arch }}/
+          if-no-files-found: error
