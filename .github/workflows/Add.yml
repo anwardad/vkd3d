@@ -1,158 +1,383 @@
-name: Build VKD3D
+name: Generate Vulkan Import Libraries and Build vkd3d Windows DLLs
 
-on:
-  push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
+'on':
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build-linux:
-    name: Linux (GCC)
-    runs-on: ubuntu-latest
+  generate-vulkan-lib:
+    name: Build vkd3d Windows DLLs (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, i686]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
-      - name: Install dependencies
+      - name: Install MinGW tools
+        shell: bash
         run: |
+          set -euxo pipefail
           sudo apt-get update
           sudo apt-get install -y \
             autoconf \
             automake \
-            libtool \
-            pkg-config \
-            make \
-            gcc \
-            g++ \
-            flex \
-            bison \
-            perl \
+            binutils-mingw-w64 \
+            build-essential \
+            gcc-mingw-w64-x86-64 \
+            gcc-mingw-w64-i686 \
             libjson-perl \
-            spirv-headers \
-            libvulkan-dev \
+            libtool \
+            libtool-bin \
             libxcb1-dev \
-            libncurses5-dev \
+            libxcb-keysyms1-dev \
+            pkg-config \
+            spirv-headers \
             wine64-tools
 
-      - name: Locate WIDL
+      - name: Get official Vulkan loader definitions and headers
+        shell: bash
         run: |
-          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
+          set -euxo pipefail
 
-          if [ -z "$WIDL_BIN" ] && [ -x /usr/lib/wine/widl ]; then
-            WIDL_BIN="/usr/lib/wine/widl"
+          git clone --depth 1 \
+            https://github.com/KhronosGroup/Vulkan-Loader.git \
+            "$RUNNER_TEMP/Vulkan-Loader"
+
+          git clone --depth 1 \
+            https://github.com/KhronosGroup/Vulkan-Headers.git \
+            "$RUNNER_TEMP/Vulkan-Headers"
+
+          DEF_FILE="$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
+          VULKAN_INCLUDE_DIR="$RUNNER_TEMP/Vulkan-Headers/include"
+
+          test -s "$DEF_FILE"
+          test -s "$VULKAN_INCLUDE_DIR/vulkan/vulkan.h"
+
+          echo "DEF_FILE=$DEF_FILE" >> "$GITHUB_ENV"
+          echo "VULKAN_INCLUDE_DIR=$VULKAN_INCLUDE_DIR" >> "$GITHUB_ENV"
+
+      - name: Generate architecture-correct import library
+        env:
+          ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          CC="${ARCH}-w64-mingw32-gcc"
+          DLLTOOL="${ARCH}-w64-mingw32-dlltool"
+          NM="${ARCH}-w64-mingw32-nm"
+          OBJDUMP="${ARCH}-w64-mingw32-objdump"
+
+          LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
+          REF_C="$RUNNER_TEMP/vulkan-import-references.c"
+          REF_O="$RUNNER_TEMP/vulkan-import-references.o"
+          TEST_EXE="$RUNNER_TEMP/vulkan-import-test.exe"
+          TEST_IMPORTS="$RUNNER_TEMP/vulkan-import-test.imports"
+
+          mkdir -p "$LIB_DIR"
+          command -v "$CC"
+          command -v "$DLLTOOL"
+          command -v "$NM"
+          command -v "$OBJDUMP"
+
+          # Create one typed reference for every export in the official .def.
+          # The compiler then emits the correct target-ABI symbol names. On
+          # i686, this gives us the actual stdcall @N suffix for each function.
+          python3 - "$DEF_FILE" "$REF_C" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          def_file = Path(sys.argv[1])
+          c_file = Path(sys.argv[2])
+
+          exports = []
+          in_exports = False
+          for raw_line in def_file.read_text(encoding="utf-8").splitlines():
+              line = raw_line.strip()
+              if not line or line.startswith((";", "#")):
+                  continue
+              if line.upper() == "EXPORTS":
+                  in_exports = True
+                  continue
+              if not in_exports:
+                  continue
+
+              name = line.split()[0]
+              if name.startswith("vk") and re.fullmatch(r"vk[A-Za-z0-9_]+", name):
+                  exports.append(name)
+
+          if not exports:
+              raise SystemExit(f"No Vulkan exports were found in {def_file}")
+          if len(exports) != len(set(exports)):
+              raise SystemExit("The Vulkan .def contains duplicate export names")
+
+          lines = [
+              "#define VK_USE_PLATFORM_WIN32_KHR 1",
+              "#include <vulkan/vulkan.h>",
+              "",
+              "/* Keep typed references to every exported function. */",
+          ]
+          for name in exports:
+              lines.append(f"PFN_{name} volatile ref_{name} = &{name};")
+          lines.extend([
+              "",
+              "int main(void)",
+              "{",
+              f"    return ref_{exports[0]} == (PFN_{exports[0]})0;",
+              "}",
+              "",
+          ])
+          c_file.write_text("\n".join(lines), encoding="utf-8")
+          print(f"Generated typed references for {len(exports)} Vulkan exports")
+          PY
+
+          # Compile against the official Vulkan headers for this target ABI.
+          "$CC" \
+            -std=c11 \
+            -O0 \
+            -fno-lto \
+            -I"$VULKAN_INCLUDE_DIR" \
+            -c "$REF_C" \
+            -o "$REF_O"
+
+          IMPORT_DEF="$DEF_FILE"
+
+          if [ "$ARCH" = "i686" ]; then
+            IMPORT_DEF="$RUNNER_TEMP/vulkan-1-i686.def"
+
+            # Derive decorated i686 stdcall names from the compiler's own
+            # undefined-symbol table. Do not guess @N values: argument sizes
+            # differ between Vulkan functions.
+            python3 - "$DEF_FILE" "$REF_O" "$NM" "$IMPORT_DEF" <<'PY'
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          source_def = Path(sys.argv[1])
+          object_file = sys.argv[2]
+          nm = sys.argv[3]
+          output_def = Path(sys.argv[4])
+
+          exports = []
+          in_exports = False
+          for raw_line in source_def.read_text(encoding="utf-8").splitlines():
+              line = raw_line.strip()
+              if not line or line.startswith((";", "#")):
+                  continue
+              if line.upper() == "EXPORTS":
+                  in_exports = True
+                  continue
+              if not in_exports:
+                  continue
+              name = line.split()[0]
+              if name.startswith("vk") and re.fullmatch(r"vk[A-Za-z0-9_]+", name):
+                  exports.append(name)
+
+          nm_output = subprocess.check_output(
+              [nm, "-u", object_file], text=True, stderr=subprocess.STDOUT
+          )
+
+          decorated = {}
+          for line in nm_output.splitlines():
+              fields = line.split()
+              if not fields:
+                  continue
+              symbol = fields[-1]
+              match = re.search(r"(vk[A-Za-z0-9_]+)@(\d+)$", symbol)
+              if match:
+                  name, stack_bytes = match.groups()
+                  decorated[name] = int(stack_bytes)
+
+          missing = [name for name in exports if name not in decorated]
+          if missing:
+              print("Could not derive i686 stdcall names for:", file=sys.stderr)
+              for name in missing:
+                  print(f"  {name}", file=sys.stderr)
+              print("Compiler undefined symbols were:", file=sys.stderr)
+              print(nm_output, file=sys.stderr)
+              raise SystemExit(1)
+
+          lines = ["LIBRARY vulkan-1.dll", "", "EXPORTS"]
+          lines.extend(f"    {name}@{decorated[name]}" for name in exports)
+          output_def.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+          print(f"Generated {len(exports)} i686 stdcall import names from compiler output")
+          print("Example:", next(
+              f"{name}@{decorated[name]}" for name in exports
+              if name == "vkGetInstanceProcAddr"
+          ))
+          PY
+
+            # Keep @N on the import-library symbol so MinGW resolves its
+            # stdcall reference, but remove @N from the DLL lookup name because
+            # Vulkan-Loader exports undecorated names such as vkGetInstanceProcAddr.
+            "$DLLTOOL" \
+              --input-def "$IMPORT_DEF" \
+              --dllname vulkan-1.dll \
+              --kill-at \
+              --output-lib "$LIB_DIR/libvulkan.a"
+          else
+            "$DLLTOOL" \
+              --input-def "$IMPORT_DEF" \
+              --dllname vulkan-1.dll \
+              --output-lib "$LIB_DIR/libvulkan.a"
           fi
 
+          cp "$LIB_DIR/libvulkan.a" "$LIB_DIR/libvulkan-1.a"
+          test -s "$LIB_DIR/libvulkan.a"
+
+          echo "=== Import-library symbol check ($ARCH) ==="
+          "$NM" -g "$LIB_DIR/libvulkan.a" > "$RUNNER_TEMP/vulkan-import-library.nm"
+
+          if [ "$ARCH" = "i686" ]; then
+            grep -F 'vkGetInstanceProcAddr@8' "$RUNNER_TEMP/vulkan-import-library.nm"
+          else
+            grep -F 'vkGetInstanceProcAddr' "$RUNNER_TEMP/vulkan-import-library.nm"
+          fi
+
+          # Link the object that references every Vulkan export. No
+          # --enable-stdcall-fixup is used: every symbol must match exactly.
+          "$CC" \
+            "$REF_O" \
+            -L"$LIB_DIR" \
+            -lvulkan \
+            -o "$TEST_EXE"
+
+          test -s "$TEST_EXE"
+
+          # Confirm that the generated PE import table requests the plain DLL
+          # export name, not the compiler's stdcall-decorated name.
+          "$OBJDUMP" -p "$TEST_EXE" > "$TEST_IMPORTS"
+          grep -F 'DLL Name: vulkan-1.dll' "$TEST_IMPORTS"
+          grep -F 'vkGetInstanceProcAddr' "$TEST_IMPORTS"
+          if [ "$ARCH" = "i686" ]; then
+            if grep -F 'vkGetInstanceProcAddr@8' "$TEST_IMPORTS"; then
+              echo "Unexpected stdcall suffix in the Vulkan DLL import name" >&2
+              exit 1
+            fi
+          fi
+
+          echo "MinGW $ARCH successfully linked all Vulkan exports against libvulkan.a"
+
+      - name: Cross-compile vkd3d Windows DLLs
+        env:
+          ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          case "$ARCH" in
+            i686)   TRIPLE=i686-w64-mingw32; EXPECTED_FORMAT=pei-i386 ;;
+            x86_64) TRIPLE=x86_64-w64-mingw32; EXPECTED_FORMAT=pei-x86-64 ;;
+            *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+          esac
+
+          LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
+          INSTALL_ROOT="$RUNNER_TEMP/vkd3d-install-$ARCH"
+          DLL_DIR="$GITHUB_WORKSPACE/vkd3d-dlls/$ARCH"
+
+          test -s "$LIB_DIR/libvulkan.a"
+          test -s "$VULKAN_INCLUDE_DIR/vulkan/vulkan.h"
+
+          # widl is a host executable: it runs on Ubuntu while generating
+          # headers for the Windows target.
+          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
           if [ -z "$WIDL_BIN" ]; then
-            echo "ERROR: WIDL compiler not found!"
+            WIDL_BIN="$(find /usr -type f -name widl -perm /111 -print -quit 2>/dev/null || true)"
+          fi
+          if [ -z "$WIDL_BIN" ]; then
+            echo "widl was not found; wine64-tools must provide it" >&2
             exit 1
           fi
+          "$WIDL_BIN" --version || "$WIDL_BIN" -V || true
 
-          echo "Using WIDL: $WIDL_BIN"
-          "$WIDL_BIN" --version || true
-          echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
+          export CC="$TRIPLE-gcc"
+          export AR="$TRIPLE-ar"
+          export RANLIB="$TRIPLE-ranlib"
+          export NM="$TRIPLE-nm"
+          export STRIP="$TRIPLE-strip"
+          export WIDL="$WIDL_BIN"
+          export CPPFLAGS="-I$VULKAN_INCLUDE_DIR -DVK_USE_PLATFORM_WIN32_KHR ${CPPFLAGS:-}"
+          export VULKAN_LIBS="-L$LIB_DIR -lvulkan"
+          export SONAME_LIBVULKAN="vulkan-1.dll"
 
-      - name: Generate configure script
-        run: ./autogen.sh
+          # Generate configure from this fork's Autotools files, then cross-
+          # configure for the selected PE architecture. Demos are disabled:
+          # they are not part of the DLL deliverables and need XCB at runtime.
+          ./autogen.sh
+          ./configure \
+            --host="$TRIPLE" \
+            --prefix=/usr/local \
+            --disable-demos
 
-      - name: Configure
-        run: |
-          mkdir -p build-linux
-          cd build-linux
-          ../configure --prefix=$PWD/install
+          make -j"$(nproc)"
+          make install DESTDIR="$INSTALL_ROOT"
 
-      - name: Compile
-        run: |
-          cd build-linux
-          make -j$(nproc)
-          make install
+          mkdir -p "$DLL_DIR"
+          # vkd3d and vkd3d-utils are public runtime DLLs. Depending on this
+          # fork's Makefile.am, the shader library may be linked internally
+          # rather than installed as a separate DLL, so collect it when present.
+          for dll in libvkd3d-1.dll libvkd3d-utils-1.dll; do
+            source_path="$(find "$INSTALL_ROOT" "$GITHUB_WORKSPACE" \
+              -type f -iname "$dll" -print -quit)"
+            if [ -z "$source_path" ]; then
+              echo "Required DLL was not built: $dll" >&2
+              echo "Candidate DLLs:" >&2
+              find "$INSTALL_ROOT" "$GITHUB_WORKSPACE" -type f -iname '*.dll' -print >&2 || true
+              exit 1
+            fi
+            cp -v "$source_path" "$DLL_DIR/$dll"
+            test -s "$DLL_DIR/$dll"
+          done
 
-      - name: Upload Linux artifacts
+          shader_dll="$(find "$INSTALL_ROOT" "$GITHUB_WORKSPACE" \
+            -type f -iname 'libvkd3d-shader-1.dll' -print -quit)"
+          if [ -n "$shader_dll" ]; then
+            cp -v "$shader_dll" "$DLL_DIR/libvkd3d-shader-1.dll"
+          else
+            echo "No standalone shader DLL: shader library is likely linked internally."
+          fi
+
+          # Verify that every result is a Windows PE DLL of the requested
+          # architecture, and that libvkd3d depends on the Vulkan loader DLL.
+          for dll in "$DLL_DIR"/*.dll; do
+            "$TRIPLE-objdump" -f "$dll" | grep -F "file format $EXPECTED_FORMAT"
+          done
+
+          "$TRIPLE-objdump" -p "$DLL_DIR/libvkd3d-1.dll" \
+            | tee "$DLL_DIR/libvkd3d-1.imports.txt" \
+            | grep -F 'DLL Name: vulkan-1.dll'
+
+          cat > "$DLL_DIR/build-info.txt" <<EOF
+          Repository: $GITHUB_REPOSITORY
+          Commit: $GITHUB_SHA
+          Architecture: $ARCH
+          Target: $TRIPLE
+          Vulkan import library: vulkan-libs/$ARCH/libvulkan.a
+          EOF
+
+          echo "Built and verified vkd3d Windows DLLs for $ARCH"
+
+      - name: Upload vkd3d Windows DLLs
         uses: actions/upload-artifact@v4
         with:
-          name: vkd3d-linux
-          path: build-linux/install/
+          name: vkd3d-windows-dlls-${{ matrix.arch }}
+          path: vkd3d-dlls/${{ matrix.arch }}/
           if-no-files-found: error
 
-  build-windows:
-    name: Windows MinGW (${{ matrix.arch }})
-    runs-on: ubuntu-latest
-
-    strategy:
-      matrix:
-        arch: [ x86_64, i686 ]
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            autoconf \
-            automake \
-            libtool \
-            pkg-config \
-            make \
-            flex \
-            bison \
-            perl \
-            libjson-perl \
-            wine64-tools \
-            spirv-headers \
-            libvulkan-dev \
-            libxcb1-dev \
-            libncurses5-dev \
-            gcc-mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }} \
-            mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }}-dev
-
-      - name: Locate WIDL
-        run: |
-          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
-
-          if [ -z "$WIDL_BIN" ] && [ -x /usr/lib/wine/widl ]; then
-            WIDL_BIN="/usr/lib/wine/widl"
-          fi
-
-          if [ -z "$WIDL_BIN" ]; then
-            echo "ERROR: WIDL compiler not found!"
-            exit 1
-          fi
-
-          echo "Using WIDL: $WIDL_BIN"
-          "$WIDL_BIN" --version || true
-          echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
-
-      - name: Generate configure script
-        run: ./autogen.sh
-
-      - name: Configure Windows
-        run: |
-          mkdir -p build-win-${{ matrix.arch }}
-          cd build-win-${{ matrix.arch }}
-
-          ../configure \
-            --host=${{ matrix.arch }}-w64-mingw32 \
-            --prefix=$PWD/install \
-            --disable-tests \
-            CPPFLAGS="-I/usr/include"
-
-      - name: Compile
-        run: |
-          cd build-win-${{ matrix.arch }}
-          make -j$(nproc)
-          make install
-
-      - name: Upload Windows artifacts
+      - name: Upload import library
         uses: actions/upload-artifact@v4
         with:
-          name: vkd3d-win-${{ matrix.arch }}
-          path: build-win-${{ matrix.arch }}/install/
+          name: vulkan-import-library-${{ matrix.arch }}
+          path: |
+            vulkan-libs/${{ matrix.arch }}/libvulkan.a
+            vulkan-libs/${{ matrix.arch }}/libvulkan-1.a
           if-no-files-found: error
