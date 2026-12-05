@@ -1,36 +1,79 @@
-name: Artifacts (Package)
+name: Build vkd3d
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
-  build-artifacts:
-    runs-on: ubuntu-24.04
-    container: archlinux/archlinux:base-devel
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            host: x86_64-w64-mingw32
+            mingw_pkg: mingw-w64-x86-64-dev
+          - arch: i686
+            host: i686-w64-mingw32
+            mingw_pkg: mingw-w64-i686-dev
 
     steps:
-    - name: Setup container
-      run: |
-        pacman -Syu --needed --noconfirm git meson mingw-w64-gcc glslang wine
-        git config --global --add safe.directory "$GITHUB_WORKSPACE"
-        curl -LO https://github.com/mstorsjo/llvm-mingw/releases/download/20260908/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64.tar.xz
-        mkdir /opt/llvm-mingw
-        tar -C /opt/llvm-mingw -xf llvm-mingw-*.tar.xz --strip-components=1
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-    - name: Checkout code
-      uses: actions/checkout@v7
-      with:
-        submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            make \
+            flex \
+            bison \
+            wine-tools \
+            spirv-headers \
+            libvulkan-dev \
+            gcc-mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }} \
+            ${{ matrix.mingw_pkg }}
 
-    - name: Build release
-      run: |
-        export PATH=$PATH:/opt/llvm-mingw/bin
-        export VERSION_NAME="${GITHUB_REF##*/}-${GITHUB_SHA##*/}"
-        ./package-release.sh ${VERSION_NAME} build --no-package --build-arm64x
-        echo "VERSION_NAME=${VERSION_NAME}" >> $GITHUB_ENV
+      - name: Generate configure script
+        run: ./autogen.sh
 
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v7
-      with:
-        name: vkd3d-proton-${{ env.VERSION_NAME }}
-        path: build/vkd3d-proton-${{ env.VERSION_NAME }}
-        if-no-files-found: error
+      - name: Configure (${{ matrix.arch }})
+        run: |
+          mkdir -p build-${{ matrix.arch }}
+          cd build-${{ matrix.arch }}
+          ../configure \
+            --host=${{ matrix.host }} \
+            --prefix=$PWD/install \
+            --enable-tests=no \
+            CPPFLAGS="-I/usr/include"
+
+      - name: Compile
+        run: |
+          cd build-${{ matrix.arch }}
+          make -j$(nproc)
+          make install
+
+      - name: Package DLLs and headers
+        run: |
+          mkdir -p dist/${{ matrix.arch }}
+          cp build-${{ matrix.arch }}/install/bin/*.dll dist/${{ matrix.arch }}/
+          cp -r build-${{ matrix.arch }}/install/include dist/${{ matrix.arch }}/
+          cp -r build-${{ matrix.arch }}/install/lib dist/${{ matrix.arch }}/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-win-${{ matrix.arch }}
+          path: dist/${{ matrix.arch }}/
+          if-no-files-found: error
