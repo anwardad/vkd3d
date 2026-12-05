@@ -1,0 +1,37 @@
+- name: Generate Vulkan import library
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eux
+
+          DLLTOOL="${ARCH}-w64-mingw32-dlltool"
+
+          LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
+
+          DEF_FILE="$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
+
+          mkdir -p "$LIB_DIR"
+
+          if [ "$ARCH" = "i686" ]; then
+            # Generate 32-bit stdcall-compatible aliases.
+            "$DLLTOOL" \
+              --input-def "$DEF_FILE" \
+              --dllname vulkan-1.dll \
+              --add-stdcall-alias \
+              --output-lib "$LIB_DIR/libvulkan.a"
+          else
+            # Normal 64-bit import library.
+            "$DLLTOOL" \
+              --input-def "$DEF_FILE" \
+              --dllname vulkan-1.dll \
+              --output-lib "$LIB_DIR/libvulkan.a"
+          fi
+
+          cp "$LIB_DIR/libvulkan.a" \
+             "$LIB_DIR/libvulkan-1.a"
+
+          test -s "$LIB_DIR/libvulkan.a"
+
+          echo "VULKAN_LIB_DIR=$LIB_DIR" >> "$GITHUB_ENV"
+
+          ls -lh "$LIB_DIR"
