@@ -7298,6 +7298,7 @@ static char get_regset_name(enum hlsl_regset regset)
         case HLSL_REGSET_STREAM_OUTPUTS:
             return 'm';
         case HLSL_REGSET_NUMERIC:
+        case HLSL_REGSET_CONSTINT:
             vkd3d_unreachable();
     }
     vkd3d_unreachable();
@@ -7423,6 +7424,8 @@ static void compute_liveness_recurse(struct hlsl_block *block, unsigned int loop
         {
             struct hlsl_ir_loop *loop = hlsl_ir_loop(instr);
 
+            if ((var = loop->limiter))
+                var->last_read = max(var->last_read, last_read);
             compute_liveness_recurse(&loop->body, loop_first ? loop_first : instr->index,
                     loop_last ? loop_last : loop->next_index);
             compute_liveness_recurse(&loop->iter, loop_first ? loop_first : instr->index,
@@ -7588,7 +7591,7 @@ static void mark_vars_usage(struct hlsl_ctx *ctx)
 struct register_allocator
 {
     /* Type of registers we are allocating (not counting indexable temps). */
-    enum vsir_register_type type;
+    enum hlsl_regtype type;
 
     struct allocation
     {
@@ -7763,20 +7766,50 @@ static struct hlsl_reg allocate_range(struct hlsl_ctx *ctx,
     return ret;
 }
 
+static enum vsir_register_type map_hlsl_regtype(enum hlsl_regtype type)
+{
+    switch (type)
+    {
+        case HLSL_REGTYPE_CONST:
+        case HLSL_REGTYPE_CONSTINT:
+            return VSIR_REGISTER_CONSTBUFFER;
+        case HLSL_REGTYPE_INPUT:
+            return VSIR_REGISTER_INPUT;
+        case HLSL_REGTYPE_OUTPUT:
+            return VSIR_REGISTER_OUTPUT;
+        case HLSL_REGTYPE_PATCHCONST:
+            return VSIR_REGISTER_PATCHCONST;
+        case HLSL_REGTYPE_SSA:
+            return VSIR_REGISTER_SSA;
+        case HLSL_REGTYPE_TEMP:
+            return VSIR_REGISTER_TEMP;
+    }
+    vkd3d_unreachable();
+}
+
 static const char *debug_register(struct hlsl_reg reg, const struct hlsl_type *type)
 {
     static const char writemask_offset[] = {'w','x','y','z'};
     unsigned int reg_size = type->reg_size[HLSL_REGSET_NUMERIC];
-    const char *class = "r";
+    const char *class = NULL;
 
-    if (reg.type == VSIR_REGISTER_CONSTBUFFER)
-        class = "c";
-    else if (reg.type == VSIR_REGISTER_INPUT)
-        class = "v";
-    else if (reg.type == VSIR_REGISTER_OUTPUT)
-        class = "o";
-    else if (reg.type == VSIR_REGISTER_SSA)
-        class = "sr";
+    switch (reg.type)
+    {
+        case HLSL_REGTYPE_CONST:
+            class = "c"; break;
+        case HLSL_REGTYPE_CONSTINT:
+            class = "i"; break;
+        case HLSL_REGTYPE_INPUT:
+            class = "v"; break;
+        case HLSL_REGTYPE_OUTPUT:
+            class = "o"; break;
+        case HLSL_REGTYPE_PATCHCONST:
+            class = "vcp"; break;
+        case HLSL_REGTYPE_SSA:
+            class = "sr"; break;
+        case HLSL_REGTYPE_TEMP:
+            class = "r"; break;
+    }
 
     if (reg_size > 4 && !hlsl_type_is_patch_array(type))
     {
@@ -7945,6 +7978,23 @@ static bool track_components_usage(struct hlsl_ctx *ctx, struct hlsl_ir_node *in
     return false;
 }
 
+static bool track_loop_limiters_usage(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct hlsl_ir_loop *loop;
+    struct hlsl_ir_var *var;
+
+    if (instr->type != HLSL_IR_LOOP)
+        return true;
+    loop = hlsl_ir_loop(instr);
+
+    if ((var = loop->limiter))
+    {
+        var->bind_count[HLSL_REGSET_CONSTINT] = max(var->bind_count[HLSL_REGSET_CONSTINT],
+                loop->limiter_component + 1);
+    }
+    return false;
+}
+
 static void calculate_resource_register_counts(struct hlsl_ctx *ctx)
 {
     struct hlsl_ir_var *var;
@@ -8009,7 +8059,7 @@ static void allocate_instr_temp_register(struct hlsl_ctx *ctx, struct hlsl_ir_no
         instr->reg.writemask = dst_writemask;
         instr->reg.allocation_size = 1;
         instr->reg.allocated = true;
-        instr->reg.type = VSIR_REGISTER_TEMP;
+        instr->reg.type = HLSL_REGTYPE_TEMP;
         instr->reg.id = ctx->temp_count++;
     }
     else if (is_per_component)
@@ -8017,7 +8067,7 @@ static void allocate_instr_temp_register(struct hlsl_ctx *ctx, struct hlsl_ir_no
         instr->reg.writemask = vkd3d_write_mask_from_component_count(instr->data_type->e.numeric.dimx);
         instr->reg.allocation_size = 1;
         instr->reg.allocated = true;
-        instr->reg.type = VSIR_REGISTER_TEMP;
+        instr->reg.type = HLSL_REGTYPE_TEMP;
         instr->reg.id = ctx->temp_count++;
     }
     else
@@ -8025,7 +8075,7 @@ static void allocate_instr_temp_register(struct hlsl_ctx *ctx, struct hlsl_ir_no
         instr->reg.writemask = vkd3d_write_mask_from_component_count(instr->data_type->e.numeric.dimx);
         instr->reg.allocation_size = 1;
         instr->reg.allocated = true;
-        instr->reg.type = VSIR_REGISTER_SSA;
+        instr->reg.type = HLSL_REGTYPE_SSA;
         instr->reg.id = ctx->ssa_count++;
     }
 
@@ -8053,7 +8103,7 @@ static void allocate_variable_temp_register(struct hlsl_ctx *ctx, struct hlsl_ir
         }
         else
         {
-            reg->type = VSIR_REGISTER_TEMP;
+            reg->type = HLSL_REGTYPE_TEMP;
             reg->id = ctx->temp_count;
             reg->allocation_size = align(var->data_type->reg_size[HLSL_REGSET_NUMERIC], 4) / 4;
             if (var->data_type->class <= HLSL_CLASS_VECTOR)
@@ -8168,8 +8218,9 @@ static void sort_uniforms_by_bind_count(struct hlsl_ctx *ctx, enum hlsl_regset r
 
 static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *body)
 {
-    struct register_allocator allocator_used = {.type = VSIR_REGISTER_CONSTBUFFER};
-    struct register_allocator allocator = {.type = VSIR_REGISTER_CONSTBUFFER};
+    struct register_allocator allocator_constint = {.type = HLSL_REGTYPE_CONSTINT};
+    struct register_allocator allocator_used = {.type = HLSL_REGTYPE_CONST};
+    struct register_allocator allocator = {.type = HLSL_REGTYPE_CONST};
     struct hlsl_ir_var *var;
 
     sort_uniforms_by_bind_count(ctx, HLSL_REGSET_NUMERIC);
@@ -8203,7 +8254,7 @@ static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *bo
             record_allocation(ctx, &allocator, reg_idx + i, VKD3DSP_WRITEMASK_ALL, 0, false, false);
         }
 
-        var->regs[HLSL_REGSET_NUMERIC].type = VSIR_REGISTER_CONSTBUFFER;
+        var->regs[HLSL_REGSET_NUMERIC].type = HLSL_REGTYPE_CONST;
         var->regs[HLSL_REGSET_NUMERIC].id = reg_idx;
         var->regs[HLSL_REGSET_NUMERIC].allocation_size = reg_size / 4;
         var->regs[HLSL_REGSET_NUMERIC].writemask = VKD3DSP_WRITEMASK_ALL;
@@ -8211,8 +8262,6 @@ static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *bo
         TRACE("Allocated reserved %s to %s.\n", var->name,
                 debug_register(var->regs[HLSL_REGSET_NUMERIC], var->data_type));
     }
-
-    vkd3d_free(allocator_used.allocations);
 
     LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
     {
@@ -8228,8 +8277,40 @@ static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *bo
                     debug_register(var->regs[HLSL_REGSET_NUMERIC], var->data_type));
         }
     }
+    LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
+    {
+        unsigned int alloc_size = var->bind_count[HLSL_REGSET_CONSTINT];
 
+        if (!var->is_uniform || alloc_size == 0)
+            continue;
+
+        if (!var->regs[HLSL_REGSET_CONSTINT].allocated)
+        {
+            var->regs[HLSL_REGSET_CONSTINT] = allocate_range(ctx, &allocator_constint, alloc_size, 0, false);
+            TRACE("Allocated %s to %s.\n", var->name,
+                    debug_register(var->regs[HLSL_REGSET_CONSTINT], var->data_type));
+        }
+    }
+
+    LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
+    {
+        unsigned int alloc_size = var->bind_count[HLSL_REGSET_CONSTINT];
+
+        if (!var->is_uniform || alloc_size == 0)
+            continue;
+
+        if (!var->regs[HLSL_REGSET_CONSTINT].allocated)
+        {
+            var->regs[HLSL_REGSET_CONSTINT] = allocate_range(ctx, &allocator_constint, alloc_size, 0, false);
+
+            TRACE("Allocated %s to %s.\n", var->name,
+                    debug_register(var->regs[HLSL_REGSET_CONSTINT], var->data_type));
+        }
+    }
+
+    vkd3d_free(allocator_used.allocations);
     vkd3d_free(allocator.allocations);
+    vkd3d_free(allocator_constint.allocations);
 }
 
 /* Simple greedy temporary register allocation pass that just assigns a unique
@@ -8510,7 +8591,7 @@ static struct vsir_signature_element *generate_signature_entry(struct hlsl_ctx *
     {
         /* TARGET uniquely gets allocated to the register corresponding to the semantic index. */
 
-        var->regs[HLSL_REGSET_NUMERIC].type = VSIR_REGISTER_OUTPUT;
+        var->regs[HLSL_REGSET_NUMERIC].type = HLSL_REGTYPE_OUTPUT;
         var->regs[HLSL_REGSET_NUMERIC].allocated = true;
         var->regs[HLSL_REGSET_NUMERIC].allocation_size = 1;
         var->regs[HLSL_REGSET_NUMERIC].id = var->semantic.index;
@@ -8529,7 +8610,7 @@ static struct vsir_signature_element *generate_signature_entry(struct hlsl_ctx *
 
         var->regs[HLSL_REGSET_NUMERIC] = allocate_register(ctx, allocator, reg_size,
                 component_count, mode, var->force_align, vip_allocation, clip_cull);
-        var->regs[HLSL_REGSET_NUMERIC].type = output ? VSIR_REGISTER_OUTPUT : VSIR_REGISTER_INPUT;
+        var->regs[HLSL_REGSET_NUMERIC].type = output ? HLSL_REGTYPE_OUTPUT : HLSL_REGTYPE_INPUT;
 
         if (clip_cull && allocator->clip_cull_count > 2)
         {
@@ -8624,13 +8705,13 @@ static void allocate_semantic_registers(struct hlsl_ctx *ctx, struct vsir_progra
     const struct vsir_signature_element *e;
     struct hlsl_ir_var *var;
 
-    input_allocator.type = VSIR_REGISTER_INPUT;
+    input_allocator.type = HLSL_REGTYPE_INPUT;
     input_allocator.prioritize_smaller_writemasks = true;
-    patch_constant_allocator.type = VSIR_REGISTER_PATCHCONST;
+    patch_constant_allocator.type = HLSL_REGTYPE_PATCHCONST;
     patch_constant_allocator.prioritize_smaller_writemasks = true;
     for (unsigned int i = 0; i < ARRAY_SIZE(output_allocators); ++i)
     {
-        output_allocators[i].type = VSIR_REGISTER_OUTPUT;
+        output_allocators[i].type = HLSL_REGTYPE_OUTPUT;
         output_allocators[i].prioritize_smaller_writemasks = true;
     }
 
@@ -10553,7 +10634,7 @@ static void vsir_src_from_hlsl_node(struct vsir_src_operand *src, struct hlsl_ct
     }
     else
     {
-        vsir_operand_init(&src->reg, instr->reg.type, vsir_data_type_from_hlsl_instruction(ctx, instr), 1);
+        vsir_operand_init(&src->reg, map_hlsl_regtype(instr->reg.type), vsir_data_type_from_hlsl_instruction(ctx, instr), 1);
         src->reg.idx[0].offset = instr->reg.id;
         src->reg.dimension = VSIR_DIMENSION_VEC4;
         src->swizzle = generate_vsir_get_src_swizzle(instr->reg.writemask, map_writemask);
@@ -10805,7 +10886,8 @@ static void vsir_dst_from_hlsl_node(struct vsir_dst_operand *dst,
         struct hlsl_ctx *ctx, const struct hlsl_ir_node *instr)
 {
     VKD3D_ASSERT(instr->reg.allocated);
-    vsir_dst_operand_init(dst, instr->reg.type, vsir_data_type_from_hlsl_instruction(ctx, instr), 1);
+    vsir_dst_operand_init(dst, map_hlsl_regtype(instr->reg.type),
+            vsir_data_type_from_hlsl_instruction(ctx, instr), 1);
     dst->reg.idx[0].offset = instr->reg.id;
     dst->reg.dimension = VSIR_DIMENSION_VEC4;
     dst->write_mask = instr->reg.writemask;
@@ -10935,13 +11017,13 @@ static void sm1_generate_vsir_instr_expr_per_component_instr_op(struct hlsl_ctx 
                 return;
 
             dst = &ins->dst[0];
-            vsir_dst_operand_init(dst, instr->reg.type, VSIR_DATA_F32, 1);
+            vsir_dst_operand_init(dst, map_hlsl_regtype(instr->reg.type), VSIR_DATA_F32, 1);
             dst->reg.idx[0].offset = instr->reg.id;
             dst->reg.dimension = VSIR_DIMENSION_VEC4;
             dst->write_mask = 1u << i;
 
             src = &ins->src[0];
-            vsir_src_operand_init(src, operand->reg.type, VSIR_DATA_F32, 1);
+            vsir_src_operand_init(src, map_hlsl_regtype(operand->reg.type), VSIR_DATA_F32, 1);
             src->reg.idx[0].offset = operand->reg.id;
             src->reg.dimension = VSIR_DIMENSION_VEC4;
             c = vsir_swizzle_get_component(src_swizzle, i);
@@ -11633,7 +11715,7 @@ static void generate_vsir_instr_swizzle(struct hlsl_ctx *ctx,
 
     src = &ins->src[0];
     VKD3D_ASSERT(val->type != HLSL_IR_CONSTANT);
-    vsir_src_operand_init(src, val->reg.type, vsir_data_type_from_hlsl_instruction(ctx, val), 1);
+    vsir_src_operand_init(src, map_hlsl_regtype(val->reg.type), vsir_data_type_from_hlsl_instruction(ctx, val), 1);
     src->reg.idx[0].offset = val->reg.id;
     src->reg.dimension = VSIR_DIMENSION_VEC4;
     src->swizzle = swizzle;
@@ -11724,23 +11806,32 @@ static void sm1_generate_vsir_instr_loop(struct hlsl_ctx *ctx,
     struct hlsl_ir_node *instr = &loop->node;
     struct vsir_instruction *ins;
     struct vsir_src_operand *src;
-
-    if (loop->limiter)
-    {
-        hlsl_fixme(ctx, &instr->loc, "Loops with user-defined limiter int uniform.");
-        return;
-    }
+    unsigned int offset;
 
     if (!(ins = generate_vsir_add_program_instruction(ctx, program, &instr->loc, VSIR_OP_REP, 0, 1)))
         return;
     src = &ins->src[0];
-    vsir_src_operand_init(src, VSIR_REGISTER_IMMCONST, VSIR_DATA_I32, 0);
-    src->reg.dimension = VSIR_DIMENSION_VEC4;
-    src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
-    src->reg.u.immconst_u32[0] = 255;
-    src->reg.u.immconst_u32[1] = 0;
-    src->reg.u.immconst_u32[2] = 0;
-    src->reg.u.immconst_u32[3] = 0;
+    if (loop->limiter)
+    {
+        VKD3D_ASSERT(loop->limiter->regs[HLSL_REGSET_CONSTINT].allocated);
+        offset = loop->limiter->regs[HLSL_REGSET_CONSTINT].id + loop->limiter_component;
+        vsir_src_operand_init(src, VSIR_REGISTER_CONSTBUFFER, VSIR_DATA_I32, 3);
+        src->reg.dimension = VSIR_DIMENSION_VEC4;
+        src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
+        src->reg.idx[0].offset = VKD3D_SHADER_D3DBC_INT_CONSTANT_REGISTER; /* id */
+        src->reg.idx[1].offset = src->reg.idx[0].offset;
+        src->reg.idx[2].offset = offset;
+    }
+    else
+    {
+        vsir_src_operand_init(src, VSIR_REGISTER_IMMCONST, VSIR_DATA_I32, 0);
+        src->reg.dimension = VSIR_DIMENSION_VEC4;
+        src->swizzle = VKD3D_SHADER_NO_SWIZZLE;
+        src->reg.u.immconst_u32[0] = 255;
+        src->reg.u.immconst_u32[1] = 0;
+        src->reg.u.immconst_u32[2] = 0;
+        src->reg.u.immconst_u32[3] = 0;
+    }
 
     sm1_generate_vsir_block(ctx, &loop->body, program);
 
@@ -12169,6 +12260,11 @@ static void ctab_write_uniforms(struct ctab_ctx *ctab)
             if (r == HLSL_REGSET_NUMERIC)
             {
                 put_u32(buffer, vkd3d_make_u32(CTAB_REGISTER_SET_FLOAT4, var->regs[r].id));
+                put_u32(buffer, var->bind_count[r]);
+            }
+            else if (r == HLSL_REGSET_CONSTINT)
+            {
+                put_u32(buffer, vkd3d_make_u32(CTAB_REGISTER_SET_INT4, var->regs[r].id));
                 put_u32(buffer, var->bind_count[r]);
             }
             else
@@ -14920,14 +15016,19 @@ static void generate_vsir_descriptors(struct hlsl_ctx *ctx, struct vsir_program 
 
     if (program->shader_version.major < 4)
     {
-        uint32_t flat_constant_count = 0;
+        uint32_t flat_constant_count_float = 0, flat_constant_count_int = 0;
 
         LIST_FOR_EACH_ENTRY(var, &ctx->extern_vars, struct hlsl_ir_var, extern_entry)
         {
-            unsigned int bind_count = var->bind_count[HLSL_REGSET_NUMERIC];
+            unsigned int bind_count;
 
+            bind_count = var->bind_count[HLSL_REGSET_NUMERIC];
             if (var->is_uniform && bind_count)
-                flat_constant_count = max(flat_constant_count, var->regs[HLSL_REGSET_NUMERIC].id + bind_count);
+                flat_constant_count_float = max(flat_constant_count_float, var->regs[HLSL_REGSET_NUMERIC].id + bind_count);
+
+            bind_count = var->bind_count[HLSL_REGSET_CONSTINT];
+            if (var->is_uniform && bind_count)
+                flat_constant_count_int = max(flat_constant_count_int, var->regs[HLSL_REGSET_CONSTINT].id + bind_count);
 
             generate_vsir_descriptors_for_var(ctx, program, var,
                     HLSL_REGSET_SAMPLERS, VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER);
@@ -14935,13 +15036,22 @@ static void generate_vsir_descriptors(struct hlsl_ctx *ctx, struct vsir_program 
                     HLSL_REGSET_SAMPLERS, VKD3D_SHADER_DESCRIPTOR_TYPE_SRV);
         }
 
-        if (flat_constant_count)
+        if (flat_constant_count_float)
         {
             range.space = 0;
             range.first = range.last = VKD3D_SHADER_D3DBC_FLOAT_CONSTANT_REGISTER;
             if ((d = vsir_program_add_descriptor(program, VKD3D_SHADER_DESCRIPTOR_TYPE_CBV,
                     range.first, &range, VKD3D_SHADER_RESOURCE_BUFFER, VSIR_DATA_U32)))
-                d->buffer_size = flat_constant_count * 16;
+                d->buffer_size = flat_constant_count_float * 16;
+        }
+
+        if (flat_constant_count_int)
+        {
+            range.space = 0;
+            range.first = range.last = VKD3D_SHADER_D3DBC_INT_CONSTANT_REGISTER;
+            if ((d = vsir_program_add_descriptor(program, VKD3D_SHADER_DESCRIPTOR_TYPE_CBV,
+                    range.first, &range, VKD3D_SHADER_RESOURCE_BUFFER, VSIR_DATA_U32)))
+                d->buffer_size = flat_constant_count_int * 16;
         }
     }
     else
@@ -15836,12 +15946,26 @@ static bool hlsl_version_has_sm1_loop_support(struct hlsl_ctx *ctx)
     return hlsl_version_ge(ctx, 2, 1);
 }
 
+static bool is_ultimately_a_load(struct hlsl_ir_node *instr)
+{
+    if (instr->type == HLSL_IR_EXPR && hlsl_ir_expr(instr)->op == HLSL_OP1_CAST)
+        return is_ultimately_a_load(hlsl_ir_expr(instr)->operands[0].node);
+    else if (instr->type == HLSL_IR_SWIZZLE)
+        return is_ultimately_a_load(hlsl_ir_swizzle(instr)->val.node);
+    return instr->type == HLSL_IR_LOAD;
+}
+
+/* Check if this instruction has the "k < n" or "k >= n" form. Where k is
+ * a constant and n is a (load to) a variable or component of thereof, in
+ * which case the instruction that holds k, the variable n, and the
+ * component index of that variable are retrieved.
+ * If k is ~0u, any load is allowed. */
 static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr,
         unsigned int k, struct hlsl_ir_var **var, unsigned int *var_component, bool *negated)
 {
     unsigned int component, component_count, swizzle_component = 0;
+    struct hlsl_ir_node *arg0, *arg1;
     struct hlsl_ir_expr *expr;
-    struct hlsl_ir_node *arg1;
     struct hlsl_ir_load *load;
     bool floating = false;
     bool neg = false;
@@ -15863,9 +15987,6 @@ static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *
     else if (expr->op != HLSL_OP2_LESS)
         return false;
 
-    if (expr->operands[0].node->type != HLSL_IR_CONSTANT)
-        return false;
-
     arg1 = expr->operands[1].node;
     if (arg1->type == HLSL_IR_EXPR && hlsl_ir_expr(arg1)->op == HLSL_OP1_CAST)
     {
@@ -15882,10 +16003,21 @@ static bool is_instr_constant_lt_var(struct hlsl_ctx *ctx, struct hlsl_ir_node *
     }
     if (arg1->type != HLSL_IR_LOAD)
         return false;
-    if (!floating && hlsl_ir_constant(expr->operands[0].node)->value.u[0].u != k)
-        return false;
-    if (floating && hlsl_ir_constant(expr->operands[0].node)->value.u[0].f != k)
-        return false;
+    arg0 = expr->operands[0].node;
+    if (k == ~0u)
+    {
+        if (!is_ultimately_a_load(arg0))
+            return false;
+    }
+    else
+    {
+        if (arg0->type != HLSL_IR_CONSTANT)
+            return false;
+        if (!floating && hlsl_ir_constant(arg0)->value.u[0].u != k)
+            return false;
+        if (floating && hlsl_ir_constant(arg0)->value.u[0].f != k)
+            return false;
+    }
 
     load = hlsl_ir_load(arg1);
     if (load->node.data_type->e.numeric.type != HLSL_TYPE_INT
@@ -16067,7 +16199,7 @@ static bool loop_unrolling_unroll_loop(struct hlsl_ctx *ctx, struct hlsl_block *
                 loop_unrolling_simplify(ctx, &target_if->then_block, &state, &index);
                 if (!loop_unrolling_check_val(&state, broken))
                     loop->limiter = NULL;
-                goto fail;
+                break;
             }
 
             VKD3D_ASSERT(list_empty(&limiter_if->else_block.instrs));
@@ -16177,6 +16309,74 @@ static bool identify_loop_limiters(struct hlsl_ctx *ctx, struct hlsl_ir_node *no
     return false;
 }
 
+static bool warn_on_simplifiable_loop_invariant_instrs(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct hlsl_ir_loop *loop = context;
+    unsigned int var_component;
+    struct hlsl_ir_var *var;
+    bool negated;
+
+    if (is_instr_constant_lt_var(ctx, instr, ~0u, &var, &var_component, &negated))
+    {
+        if (var == loop->limiter && var_component == loop->limiter_component)
+        {
+            /* If instruction has no uses it will be removed later by DCE. */
+            if (list_empty(&instr->uses))
+                return false;
+            WARN("Comparison with loop's limiter '%s' might be simplifiable.", var->name);
+        }
+    }
+    return false;
+}
+
+/* In SM1, fxc detects expressions in the 'l < n' form inside loops, where 'l'
+ * is a load that gets lowered to 'k' on every k-th iteration and 'n' is the
+ * loop's limiter, and simplifies them.
+ *
+ * Not simplifying these expressions in the same way that fxc does might result
+ * in allocating a 'cX' register for 'n' when fxc doesn't. However, it is
+ * unlikely that we can perfectly match fxc in this regard.
+ *
+ * To avoid implementing the mechanisms to keep track of whether an arbitrary
+ * load 'l' gets indeed lowered to 'k' on every loop iteration, we limit
+ * ourselves to only simplify the loop's conditional if it matches the 'l < n'
+ * form, and emit a warning for other 'l < n' comparisons.
+ */
+static bool simplify_loop_invariants(struct hlsl_ctx *ctx, struct hlsl_ir_node *instr, void *context)
+{
+    struct hlsl_ir_if *loop_conditional;
+    struct hlsl_ir_node *cond, *b;
+    unsigned int var_component;
+    struct hlsl_ir_loop *loop;
+    struct hlsl_ir_var *var;
+    struct hlsl_block block;
+    bool negated;
+
+    if (instr->type != HLSL_IR_LOOP)
+        return false;
+    loop = hlsl_ir_loop(instr);
+    if (!loop->limiter)
+        return false;
+
+    loop_conditional = find_loop_conditional(&loop->body);
+    if (loop_conditional)
+    {
+        cond = loop_conditional->condition.node;
+        if (is_instr_constant_lt_var(ctx, cond, ~0u, &var, &var_component, &negated))
+        {
+            if (var == loop->limiter && var_component == loop->limiter_component)
+            {
+                VKD3D_ASSERT(negated);
+                hlsl_block_init(&block);
+                b = hlsl_block_add_bool_constant(ctx, &block, false, &cond->loc);
+                list_move_before(&cond->entry, &block.instrs);
+                hlsl_replace_node(cond, b);
+            }
+        }
+    }
+    return hlsl_transform_ir(ctx, warn_on_simplifiable_loop_invariant_instrs, &loop->body, loop);
+}
+
 /* We could handle this at parse time. However, loop unrolling often needs to
  * know the value of variables modified in the "iter" block. It is possible to
  * detect that all exit paths of a loop body modify such variables in the same
@@ -16284,7 +16484,10 @@ static void loop_unrolling_execute(struct hlsl_ctx *ctx, struct hlsl_block *bloc
             break;
     }
     if (hlsl_version_has_sm1_loop_support(ctx))
+    {
         hlsl_transform_ir(ctx, identify_loop_limiters, block, block);
+        hlsl_transform_ir(ctx, simplify_loop_invariants, block, NULL);
+    }
     resolve_continues(ctx, block, NULL);
     hlsl_transform_ir(ctx, resolve_loops, block, NULL);
 }
@@ -17021,6 +17224,9 @@ static void process_entry_function(struct hlsl_ctx *ctx, struct vsir_program *pr
     run_dead_code_elimination_passes(ctx, body);
 
     hlsl_transform_ir(ctx, track_components_usage, body, NULL);
+    if (hlsl_version_has_sm1_loop_support(ctx))
+        hlsl_transform_ir(ctx, track_loop_limiters_usage, body, NULL);
+
     if (hlsl_version_lt(ctx, 4, 0))
         sort_synthetic_combined_samplers_first(ctx);
     else

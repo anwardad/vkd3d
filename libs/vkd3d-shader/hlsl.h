@@ -144,7 +144,20 @@ enum hlsl_regset
     HLSL_REGSET_STREAM_OUTPUTS,
     HLSL_REGSET_LAST_OBJECT = HLSL_REGSET_STREAM_OUTPUTS,
     HLSL_REGSET_NUMERIC,
-    HLSL_REGSET_LAST = HLSL_REGSET_NUMERIC,
+    HLSL_REGSET_CONSTINT,
+    HLSL_REGSET_LAST = HLSL_REGSET_CONSTINT,
+};
+
+/* Internal register type for HLSL_REGSET_NUMERIC or HLSL_REGSET_CONSTINT. */
+enum hlsl_regtype
+{
+    HLSL_REGTYPE_CONST,
+    HLSL_REGTYPE_CONSTINT,
+    HLSL_REGTYPE_INPUT,
+    HLSL_REGTYPE_OUTPUT,
+    HLSL_REGTYPE_PATCHCONST,
+    HLSL_REGTYPE_SSA,
+    HLSL_REGTYPE_TEMP,
 };
 
 enum hlsl_array_type
@@ -295,10 +308,7 @@ struct hlsl_struct_field
 
 /* Information about the register(s) allocated for an instruction node or
  * variable. These values are initialised at the end of hlsl_emit_vsir(),
- * after the compilation passes, as vsir starts being generated from HLSL IR.
- *
- * The type of register (register class) is implied by its usage, so it is not
- * stored in this structure. */
+ * after the compilation passes, as vsir starts being generated from HLSL IR. */
 struct hlsl_reg
 {
     /* Register number of the first register allocated. */
@@ -324,8 +334,10 @@ struct hlsl_reg
     unsigned int writemask;
     /* Whether the register has been allocated. */
     bool allocated;
-    /* Currently only used for numeric registers. */
-    enum vsir_register_type type;
+    /* For numeric registers, the type of register (register class).
+     * For non-numeric registers the type is implied by its usage, so this field
+     * is not used. */
+    enum hlsl_regtype type;
 };
 
 /* Types of instruction nodes for the IR.

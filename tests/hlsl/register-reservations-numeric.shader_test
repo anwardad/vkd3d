@@ -300,7 +300,7 @@ float4 main() : sv_target
 shader model >= 3.0
 % model 2.0 doesn't support unrollable loops.
 
-[pixel shader todo(sm<4)]
+[pixel shader]
 int k : register(i0);
 // ^^ register(cX) is not required since "k" is just needed in the "i" register group.
 

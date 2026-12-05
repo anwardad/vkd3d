@@ -3579,7 +3579,7 @@ static void d3dbc_const_allocator_cleanup(struct d3dbc_const_allocator *allocato
 }
 
 static bool d3dbc_const_allocator_init(struct d3dbc_const_allocator *allocator,
-        const struct vkd3d_shader_code *ctab)
+        const struct vkd3d_shader_code *ctab, enum ctab_register_set set)
 {
     const struct ctab_header *header;
     const struct ctab_var *vars;
@@ -3599,7 +3599,7 @@ static bool d3dbc_const_allocator_init(struct d3dbc_const_allocator *allocator,
     {
         const struct ctab_var *var = &vars[i];
 
-        if (var->register_set != CTAB_REGISTER_SET_FLOAT4)
+        if (var->register_set != set)
             continue;
 
         if (SIZE_MAX - allocator->reg_count < var->bind_count || UINT32_MAX - var->index < var->bind_count
@@ -4524,7 +4524,9 @@ int d3dbc_compile(struct vsir_program *program, uint64_t config_flags,
             return VKD3D_ERROR_INVALID_SHADER;
     }
 
-    if (!d3dbc_const_allocator_init(&compiler.const_allocator, ctab))
+    if (!d3dbc_const_allocator_init(&compiler.const_allocator, ctab, CTAB_REGISTER_SET_FLOAT4))
+        compiler.failed = true;
+    if (!d3dbc_const_allocator_init(&compiler.constint_allocator, ctab, CTAB_REGISTER_SET_INT4))
         compiler.failed = true;
 
     d3dbc_instructions_from_vsir(&compiler);
