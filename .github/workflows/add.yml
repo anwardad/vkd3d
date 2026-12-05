@@ -1,4 +1,16 @@
-- name: Generate Vulkan import library
+name: Build Vulkan Import Library
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-vulkan-lib:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [x86_64, i686]
+    steps:
+      - name: Generate Vulkan import library
         shell: bash
         run: |
           ARCH="${{ matrix.arch }}"
