@@ -1,4 +1,4 @@
-name: Generate Vulkan Import Library
+name: Generate Vulkan Import Libraries and Build vkd3d Windows DLLs
 
 'on':
   workflow_dispatch:
@@ -8,8 +8,8 @@ permissions:
 
 jobs:
   generate-vulkan-lib:
-    name: Generate Vulkan import library (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    name: Build vkd3d Windows DLLs (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -25,9 +25,20 @@ jobs:
           set -euxo pipefail
           sudo apt-get update
           sudo apt-get install -y \
+            autoconf \
+            automake \
             binutils-mingw-w64 \
+            build-essential \
             gcc-mingw-w64-x86-64 \
-            gcc-mingw-w64-i686
+            gcc-mingw-w64-i686 \
+            libjson-perl \
+            libtool \
+            libtool-bin \
+            libxcb1-dev \
+            libxcb-keysyms1-dev \
+            pkg-config \
+            spirv-headers \
+            wine64-tools
 
       - name: Get official Vulkan loader definitions and headers
         shell: bash
@@ -255,6 +266,112 @@ jobs:
           fi
 
           echo "MinGW $ARCH successfully linked all Vulkan exports against libvulkan.a"
+
+      - name: Cross-compile vkd3d Windows DLLs
+        env:
+          ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          case "$ARCH" in
+            i686)   TRIPLE=i686-w64-mingw32; EXPECTED_FORMAT=pei-i386 ;;
+            x86_64) TRIPLE=x86_64-w64-mingw32; EXPECTED_FORMAT=pei-x86-64 ;;
+            *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+          esac
+
+          LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
+          INSTALL_ROOT="$RUNNER_TEMP/vkd3d-install-$ARCH"
+          DLL_DIR="$GITHUB_WORKSPACE/vkd3d-dlls/$ARCH"
+
+          test -s "$LIB_DIR/libvulkan.a"
+          test -s "$VULKAN_INCLUDE_DIR/vulkan/vulkan.h"
+
+          # widl is a host executable: it runs on Ubuntu while generating
+          # headers for the Windows target.
+          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
+          if [ -z "$WIDL_BIN" ]; then
+            WIDL_BIN="$(find /usr -type f -name widl -perm /111 -print -quit 2>/dev/null || true)"
+          fi
+          if [ -z "$WIDL_BIN" ]; then
+            echo "widl was not found; wine64-tools must provide it" >&2
+            exit 1
+          fi
+          "$WIDL_BIN" --version || "$WIDL_BIN" -V || true
+
+          export CC="$TRIPLE-gcc"
+          export AR="$TRIPLE-ar"
+          export RANLIB="$TRIPLE-ranlib"
+          export NM="$TRIPLE-nm"
+          export STRIP="$TRIPLE-strip"
+          export WIDL="$WIDL_BIN"
+          export CPPFLAGS="-I$VULKAN_INCLUDE_DIR -DVK_USE_PLATFORM_WIN32_KHR ${CPPFLAGS:-}"
+          export VULKAN_LIBS="-L$LIB_DIR -lvulkan"
+          export SONAME_LIBVULKAN="vulkan-1.dll"
+
+          # Generate configure from this fork's Autotools files, then cross-
+          # configure for the selected PE architecture. Demos are disabled:
+          # they are not part of the DLL deliverables and need XCB at runtime.
+          ./autogen.sh
+          ./configure \
+            --host="$TRIPLE" \
+            --prefix=/usr/local \
+            --disable-demos
+
+          make -j"$(nproc)"
+          make install DESTDIR="$INSTALL_ROOT"
+
+          mkdir -p "$DLL_DIR"
+          # vkd3d and vkd3d-utils are public runtime DLLs. Depending on this
+          # fork's Makefile.am, the shader library may be linked internally
+          # rather than installed as a separate DLL, so collect it when present.
+          for dll in libvkd3d-1.dll libvkd3d-utils-1.dll; do
+            source_path="$(find "$INSTALL_ROOT" "$GITHUB_WORKSPACE" \
+              -type f -iname "$dll" -print -quit)"
+            if [ -z "$source_path" ]; then
+              echo "Required DLL was not built: $dll" >&2
+              echo "Candidate DLLs:" >&2
+              find "$INSTALL_ROOT" "$GITHUB_WORKSPACE" -type f -iname '*.dll' -print >&2 || true
+              exit 1
+            fi
+            cp -v "$source_path" "$DLL_DIR/$dll"
+            test -s "$DLL_DIR/$dll"
+          done
+
+          shader_dll="$(find "$INSTALL_ROOT" "$GITHUB_WORKSPACE" \
+            -type f -iname 'libvkd3d-shader-1.dll' -print -quit)"
+          if [ -n "$shader_dll" ]; then
+            cp -v "$shader_dll" "$DLL_DIR/libvkd3d-shader-1.dll"
+          else
+            echo "No standalone shader DLL: shader library is likely linked internally."
+          fi
+
+          # Verify that every result is a Windows PE DLL of the requested
+          # architecture, and that libvkd3d depends on the Vulkan loader DLL.
+          for dll in "$DLL_DIR"/*.dll; do
+            "$TRIPLE-objdump" -f "$dll" | grep -F "file format $EXPECTED_FORMAT"
+          done
+
+          "$TRIPLE-objdump" -p "$DLL_DIR/libvkd3d-1.dll" \
+            | tee "$DLL_DIR/libvkd3d-1.imports.txt" \
+            | grep -F 'DLL Name: vulkan-1.dll'
+
+          cat > "$DLL_DIR/build-info.txt" <<EOF
+          Repository: $GITHUB_REPOSITORY
+          Commit: $GITHUB_SHA
+          Architecture: $ARCH
+          Target: $TRIPLE
+          Vulkan import library: vulkan-libs/$ARCH/libvulkan.a
+          EOF
+
+          echo "Built and verified vkd3d Windows DLLs for $ARCH"
+
+      - name: Upload vkd3d Windows DLLs
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-windows-dlls-${{ matrix.arch }}
+          path: vkd3d-dlls/${{ matrix.arch }}/
+          if-no-files-found: error
 
       - name: Upload import library
         uses: actions/upload-artifact@v4
