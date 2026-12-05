@@ -1,112 +1,158 @@
 name: Build VKD3D
 
 on:
-push:
-branches: [ main, master ]
-pull_request:
-branches: [ main, master ]
-workflow_dispatch:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
-build-linux:
-name: Linux (GCC)
-runs-on: ubuntu-latest
-steps:
-- name: Checkout repository
-uses: actions/checkout@v4
-with:
-submodules: recursive
+  build-linux:
+    name: Linux (GCC)
+    runs-on: ubuntu-latest
 
-- name: Install dependencies  
-    run: |  
-      sudo apt-get update  
-      sudo apt-get install -y \  
-        autoconf \  
-        automake \  
-        libtool \  
-        pkg-config \  
-        make \  
-        flex \  
-        bison \  
-        spirv-headers \  
-        libvulkan-dev \  
-        libxcb1-dev \  
-        libncurses5-dev \  
-        libjson-perl  
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-  - name: Generate configure script  
-    run: ./autogen.sh  
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            make \
+            gcc \
+            g++ \
+            flex \
+            bison \
+            perl \
+            libjson-perl \
+            spirv-headers \
+            libvulkan-dev \
+            libxcb1-dev \
+            libncurses5-dev \
+            wine64-tools
 
-  - name: Configure  
-    run: |  
-      mkdir -p build-linux  
-      cd build-linux  
-      ../configure --prefix=$PWD/install  
+      - name: Locate WIDL
+        run: |
+          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
 
-  - name: Compile  
-    run: |  
-      cd build-linux  
-      make -j$(nproc)  
-      make install  
+          if [ -z "$WIDL_BIN" ] && [ -x /usr/lib/wine/widl ]; then
+            WIDL_BIN="/usr/lib/wine/widl"
+          fi
 
-  - name: Upload Linux artifacts  
-    uses: actions/upload-artifact@v4  
-    with:  
-      name: vkd3d-linux  
-      path: build-linux/install/  
-      if-no-files-found: error
+          if [ -z "$WIDL_BIN" ]; then
+            echo "ERROR: WIDL compiler not found!"
+            exit 1
+          fi
 
-build-windows:
-name: Windows (MinGW cross‑compile)
-runs-on: ubuntu-latest
-strategy:
-matrix:
-arch: [ x86_64, i686 ]
-steps:
-- name: Checkout repository
-uses: actions/checkout@v4
-with:
-submodules: recursive
+          echo "Using WIDL: $WIDL_BIN"
+          "$WIDL_BIN" --version || true
+          echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
 
-- name: Install MinGW and dependencies  
-    run: |  
-      sudo apt-get update  
-      sudo apt-get install -y \  
-        autoconf \  
-        automake \  
-        libtool \  
-        pkg-config \  
-        make \  
-        flex \  
-        bison \  
-        wine-tools \  
-        spirv-headers \  
-        libvulkan-dev \  
-        gcc-mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }} \  
-        mingw-w64-${{ matrix.arch }}-dev  
+      - name: Generate configure script
+        run: ./autogen.sh
 
-  - name: Generate configure script  
-    run: ./autogen.sh  
+      - name: Configure
+        run: |
+          mkdir -p build-linux
+          cd build-linux
+          ../configure --prefix=$PWD/install
 
-  - name: Configure for Windows (${{ matrix.arch }})  
-    run: |  
-      mkdir -p build-win-${{ matrix.arch }}  
-      cd build-win-${{ matrix.arch }}  
-      ../configure \  
-        --host=${{ matrix.arch }}-w64-mingw32 \  
-        --prefix=$PWD/install \  
-        --enable-tests=no \  
-        CPPFLAGS="-I/usr/include"  
+      - name: Compile
+        run: |
+          cd build-linux
+          make -j$(nproc)
+          make install
 
-  - name: Compile  
-    run: |  
-      cd build-win-${{ matrix.arch }}  
-      make -j$(nproc)  
-      make install  
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-linux
+          path: build-linux/install/
+          if-no-files-found: error
 
-  - name: Upload Windows artifacts  
-    uses: actions/upload-artifact@v4  
-    with:  
-      name: vkd3d-win-${{ matrix.arch }}  
-      path: build-win-${{ matrix.arch }}/install/  
-      if-no-files-found: error
+  build-windows:
+    name: Windows MinGW (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        arch: [ x86_64, i686 ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            make \
+            flex \
+            bison \
+            perl \
+            libjson-perl \
+            wine64-tools \
+            spirv-headers \
+            libvulkan-dev \
+            libxcb1-dev \
+            libncurses5-dev \
+            gcc-mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }} \
+            mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }}-dev
+
+      - name: Locate WIDL
+        run: |
+          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
+
+          if [ -z "$WIDL_BIN" ] && [ -x /usr/lib/wine/widl ]; then
+            WIDL_BIN="/usr/lib/wine/widl"
+          fi
+
+          if [ -z "$WIDL_BIN" ]; then
+            echo "ERROR: WIDL compiler not found!"
+            exit 1
+          fi
+
+          echo "Using WIDL: $WIDL_BIN"
+          "$WIDL_BIN" --version || true
+          echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
+
+      - name: Generate configure script
+        run: ./autogen.sh
+
+      - name: Configure Windows
+        run: |
+          mkdir -p build-win-${{ matrix.arch }}
+          cd build-win-${{ matrix.arch }}
+
+          ../configure \
+            --host=${{ matrix.arch }}-w64-mingw32 \
+            --prefix=$PWD/install \
+            --disable-tests \
+            CPPFLAGS="-I/usr/include"
+
+      - name: Compile
+        run: |
+          cd build-win-${{ matrix.arch }}
+          make -j$(nproc)
+          make install
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-win-${{ matrix.arch }}
+          path: build-win-${{ matrix.arch }}/install/
+          if-no-files-found: error
