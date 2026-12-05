@@ -6,10 +6,15 @@ on:
 jobs:
   generate-vulkan-lib:
     runs-on: ubuntu-latest
+    env:
+      DEF_FILE: ${{ github.workspace }}/vulkan-1.def
     strategy:
       matrix:
         arch: [x86_64, i686]
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Generate Vulkan import library
         shell: bash
         run: |
