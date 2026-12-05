@@ -7591,7 +7591,7 @@ static void mark_vars_usage(struct hlsl_ctx *ctx)
 struct register_allocator
 {
     /* Type of registers we are allocating (not counting indexable temps). */
-    enum vsir_register_type type;
+    enum hlsl_regtype type;
 
     struct allocation
     {
@@ -7766,20 +7766,50 @@ static struct hlsl_reg allocate_range(struct hlsl_ctx *ctx,
     return ret;
 }
 
+static enum vsir_register_type map_hlsl_regtype(enum hlsl_regtype type)
+{
+    switch (type)
+    {
+        case HLSL_REGTYPE_CONST:
+        case HLSL_REGTYPE_CONSTINT:
+            return VSIR_REGISTER_CONSTBUFFER;
+        case HLSL_REGTYPE_INPUT:
+            return VSIR_REGISTER_INPUT;
+        case HLSL_REGTYPE_OUTPUT:
+            return VSIR_REGISTER_OUTPUT;
+        case HLSL_REGTYPE_PATCHCONST:
+            return VSIR_REGISTER_PATCHCONST;
+        case HLSL_REGTYPE_SSA:
+            return VSIR_REGISTER_SSA;
+        case HLSL_REGTYPE_TEMP:
+            return VSIR_REGISTER_TEMP;
+    }
+    vkd3d_unreachable();
+}
+
 static const char *debug_register(struct hlsl_reg reg, const struct hlsl_type *type)
 {
     static const char writemask_offset[] = {'w','x','y','z'};
     unsigned int reg_size = type->reg_size[HLSL_REGSET_NUMERIC];
-    const char *class = "r";
+    const char *class = NULL;
 
-    if (reg.type == VSIR_REGISTER_CONSTBUFFER)
-        class = "c";
-    else if (reg.type == VSIR_REGISTER_INPUT)
-        class = "v";
-    else if (reg.type == VSIR_REGISTER_OUTPUT)
-        class = "o";
-    else if (reg.type == VSIR_REGISTER_SSA)
-        class = "sr";
+    switch (reg.type)
+    {
+        case HLSL_REGTYPE_CONST:
+            class = "c"; break;
+        case HLSL_REGTYPE_CONSTINT:
+            class = "i"; break;
+        case HLSL_REGTYPE_INPUT:
+            class = "v"; break;
+        case HLSL_REGTYPE_OUTPUT:
+            class = "o"; break;
+        case HLSL_REGTYPE_PATCHCONST:
+            class = "vcp"; break;
+        case HLSL_REGTYPE_SSA:
+            class = "sr"; break;
+        case HLSL_REGTYPE_TEMP:
+            class = "r"; break;
+    }
 
     if (reg_size > 4 && !hlsl_type_is_patch_array(type))
     {
@@ -8029,7 +8059,7 @@ static void allocate_instr_temp_register(struct hlsl_ctx *ctx, struct hlsl_ir_no
         instr->reg.writemask = dst_writemask;
         instr->reg.allocation_size = 1;
         instr->reg.allocated = true;
-        instr->reg.type = VSIR_REGISTER_TEMP;
+        instr->reg.type = HLSL_REGTYPE_TEMP;
         instr->reg.id = ctx->temp_count++;
     }
     else if (is_per_component)
@@ -8037,7 +8067,7 @@ static void allocate_instr_temp_register(struct hlsl_ctx *ctx, struct hlsl_ir_no
         instr->reg.writemask = vkd3d_write_mask_from_component_count(instr->data_type->e.numeric.dimx);
         instr->reg.allocation_size = 1;
         instr->reg.allocated = true;
-        instr->reg.type = VSIR_REGISTER_TEMP;
+        instr->reg.type = HLSL_REGTYPE_TEMP;
         instr->reg.id = ctx->temp_count++;
     }
     else
@@ -8045,7 +8075,7 @@ static void allocate_instr_temp_register(struct hlsl_ctx *ctx, struct hlsl_ir_no
         instr->reg.writemask = vkd3d_write_mask_from_component_count(instr->data_type->e.numeric.dimx);
         instr->reg.allocation_size = 1;
         instr->reg.allocated = true;
-        instr->reg.type = VSIR_REGISTER_SSA;
+        instr->reg.type = HLSL_REGTYPE_SSA;
         instr->reg.id = ctx->ssa_count++;
     }
 
@@ -8073,7 +8103,7 @@ static void allocate_variable_temp_register(struct hlsl_ctx *ctx, struct hlsl_ir
         }
         else
         {
-            reg->type = VSIR_REGISTER_TEMP;
+            reg->type = HLSL_REGTYPE_TEMP;
             reg->id = ctx->temp_count;
             reg->allocation_size = align(var->data_type->reg_size[HLSL_REGSET_NUMERIC], 4) / 4;
             if (var->data_type->class <= HLSL_CLASS_VECTOR)
@@ -8188,9 +8218,9 @@ static void sort_uniforms_by_bind_count(struct hlsl_ctx *ctx, enum hlsl_regset r
 
 static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *body)
 {
-    struct register_allocator allocator_constint = {.type = VSIR_REGISTER_CONSTBUFFER};
-    struct register_allocator allocator_used = {.type = VSIR_REGISTER_CONSTBUFFER};
-    struct register_allocator allocator = {.type = VSIR_REGISTER_CONSTBUFFER};
+    struct register_allocator allocator_constint = {.type = HLSL_REGTYPE_CONSTINT};
+    struct register_allocator allocator_used = {.type = HLSL_REGTYPE_CONST};
+    struct register_allocator allocator = {.type = HLSL_REGTYPE_CONST};
     struct hlsl_ir_var *var;
 
     sort_uniforms_by_bind_count(ctx, HLSL_REGSET_NUMERIC);
@@ -8224,7 +8254,7 @@ static void allocate_const_registers(struct hlsl_ctx *ctx, struct hlsl_block *bo
             record_allocation(ctx, &allocator, reg_idx + i, VKD3DSP_WRITEMASK_ALL, 0, false, false);
         }
 
-        var->regs[HLSL_REGSET_NUMERIC].type = VSIR_REGISTER_CONSTBUFFER;
+        var->regs[HLSL_REGSET_NUMERIC].type = HLSL_REGTYPE_CONST;
         var->regs[HLSL_REGSET_NUMERIC].id = reg_idx;
         var->regs[HLSL_REGSET_NUMERIC].allocation_size = reg_size / 4;
         var->regs[HLSL_REGSET_NUMERIC].writemask = VKD3DSP_WRITEMASK_ALL;
@@ -8561,7 +8591,7 @@ static struct vsir_signature_element *generate_signature_entry(struct hlsl_ctx *
     {
         /* TARGET uniquely gets allocated to the register corresponding to the semantic index. */
 
-        var->regs[HLSL_REGSET_NUMERIC].type = VSIR_REGISTER_OUTPUT;
+        var->regs[HLSL_REGSET_NUMERIC].type = HLSL_REGTYPE_OUTPUT;
         var->regs[HLSL_REGSET_NUMERIC].allocated = true;
         var->regs[HLSL_REGSET_NUMERIC].allocation_size = 1;
         var->regs[HLSL_REGSET_NUMERIC].id = var->semantic.index;
@@ -8580,7 +8610,7 @@ static struct vsir_signature_element *generate_signature_entry(struct hlsl_ctx *
 
         var->regs[HLSL_REGSET_NUMERIC] = allocate_register(ctx, allocator, reg_size,
                 component_count, mode, var->force_align, vip_allocation, clip_cull);
-        var->regs[HLSL_REGSET_NUMERIC].type = output ? VSIR_REGISTER_OUTPUT : VSIR_REGISTER_INPUT;
+        var->regs[HLSL_REGSET_NUMERIC].type = output ? HLSL_REGTYPE_OUTPUT : HLSL_REGTYPE_INPUT;
 
         if (clip_cull && allocator->clip_cull_count > 2)
         {
@@ -8675,13 +8705,13 @@ static void allocate_semantic_registers(struct hlsl_ctx *ctx, struct vsir_progra
     const struct vsir_signature_element *e;
     struct hlsl_ir_var *var;
 
-    input_allocator.type = VSIR_REGISTER_INPUT;
+    input_allocator.type = HLSL_REGTYPE_INPUT;
     input_allocator.prioritize_smaller_writemasks = true;
-    patch_constant_allocator.type = VSIR_REGISTER_PATCHCONST;
+    patch_constant_allocator.type = HLSL_REGTYPE_PATCHCONST;
     patch_constant_allocator.prioritize_smaller_writemasks = true;
     for (unsigned int i = 0; i < ARRAY_SIZE(output_allocators); ++i)
     {
-        output_allocators[i].type = VSIR_REGISTER_OUTPUT;
+        output_allocators[i].type = HLSL_REGTYPE_OUTPUT;
         output_allocators[i].prioritize_smaller_writemasks = true;
     }
 
@@ -10604,7 +10634,7 @@ static void vsir_src_from_hlsl_node(struct vsir_src_operand *src, struct hlsl_ct
     }
     else
     {
-        vsir_operand_init(&src->reg, instr->reg.type, vsir_data_type_from_hlsl_instruction(ctx, instr), 1);
+        vsir_operand_init(&src->reg, map_hlsl_regtype(instr->reg.type), vsir_data_type_from_hlsl_instruction(ctx, instr), 1);
         src->reg.idx[0].offset = instr->reg.id;
         src->reg.dimension = VSIR_DIMENSION_VEC4;
         src->swizzle = generate_vsir_get_src_swizzle(instr->reg.writemask, map_writemask);
@@ -10856,7 +10886,8 @@ static void vsir_dst_from_hlsl_node(struct vsir_dst_operand *dst,
         struct hlsl_ctx *ctx, const struct hlsl_ir_node *instr)
 {
     VKD3D_ASSERT(instr->reg.allocated);
-    vsir_dst_operand_init(dst, instr->reg.type, vsir_data_type_from_hlsl_instruction(ctx, instr), 1);
+    vsir_dst_operand_init(dst, map_hlsl_regtype(instr->reg.type),
+            vsir_data_type_from_hlsl_instruction(ctx, instr), 1);
     dst->reg.idx[0].offset = instr->reg.id;
     dst->reg.dimension = VSIR_DIMENSION_VEC4;
     dst->write_mask = instr->reg.writemask;
@@ -10986,13 +11017,13 @@ static void sm1_generate_vsir_instr_expr_per_component_instr_op(struct hlsl_ctx 
                 return;
 
             dst = &ins->dst[0];
-            vsir_dst_operand_init(dst, instr->reg.type, VSIR_DATA_F32, 1);
+            vsir_dst_operand_init(dst, map_hlsl_regtype(instr->reg.type), VSIR_DATA_F32, 1);
             dst->reg.idx[0].offset = instr->reg.id;
             dst->reg.dimension = VSIR_DIMENSION_VEC4;
             dst->write_mask = 1u << i;
 
             src = &ins->src[0];
-            vsir_src_operand_init(src, operand->reg.type, VSIR_DATA_F32, 1);
+            vsir_src_operand_init(src, map_hlsl_regtype(operand->reg.type), VSIR_DATA_F32, 1);
             src->reg.idx[0].offset = operand->reg.id;
             src->reg.dimension = VSIR_DIMENSION_VEC4;
             c = vsir_swizzle_get_component(src_swizzle, i);
@@ -11684,7 +11715,7 @@ static void generate_vsir_instr_swizzle(struct hlsl_ctx *ctx,
 
     src = &ins->src[0];
     VKD3D_ASSERT(val->type != HLSL_IR_CONSTANT);
-    vsir_src_operand_init(src, val->reg.type, vsir_data_type_from_hlsl_instruction(ctx, val), 1);
+    vsir_src_operand_init(src, map_hlsl_regtype(val->reg.type), vsir_data_type_from_hlsl_instruction(ctx, val), 1);
     src->reg.idx[0].offset = val->reg.id;
     src->reg.dimension = VSIR_DIMENSION_VEC4;
     src->swizzle = swizzle;
