@@ -322,7 +322,9 @@ jobs:
           # Both include roots must be visible to the MinGW cross compiler.
           # SPIRV-Headers supplies spirv/unified1/{spirv,GLSL.std.450}.h.
           export CPPFLAGS="-I$VULKAN_INCLUDE_DIR -I$SPIRV_INCLUDE_DIR -DVK_USE_PLATFORM_WIN32_KHR ${CPPFLAGS:-}"
-          export VULKAN_LIBS="-L$LIB_DIR -lvulkan"
+          # vkd3d loads the Windows Vulkan loader at runtime; it does not
+          # link directly against libvulkan.a. SONAME_LIBVULKAN sets the
+          # DLL name embedded in the runtime loader path.
           export SONAME_LIBVULKAN="vulkan-1.dll"
 
           # Generate configure from this fork's Autotools files, then cross-
@@ -365,21 +367,39 @@ jobs:
           fi
 
           # Verify that every result is a Windows PE DLL of the requested
-          # architecture, and that libvkd3d depends on the Vulkan loader DLL.
+          # architecture. vkd3d deliberately loads Vulkan dynamically with
+          # LoadLibraryA(SONAME_LIBVULKAN) and GetProcAddress(); therefore
+          # vulkan-1.dll MUST NOT appear as a direct PE import dependency.
           for dll in "$DLL_DIR"/*.dll; do
             "$TRIPLE-objdump" -f "$dll" | grep -F "file format $EXPECTED_FORMAT"
           done
 
+          # Verify the dynamic-loader implementation in libvkd3d-1.dll.
           "$TRIPLE-objdump" -p "$DLL_DIR/libvkd3d-1.dll" \
-            | tee "$DLL_DIR/libvkd3d-1.imports.txt" \
-            | grep -F 'DLL Name: vulkan-1.dll'
+            > "$DLL_DIR/libvkd3d-1.imports.txt"
+          grep -Ei 'DLL Name: (KERNEL32|kernel32)\.dll' \
+            "$DLL_DIR/libvkd3d-1.imports.txt"
+          for symbol in LoadLibraryA GetProcAddress FreeLibrary; do
+            if ! grep -Fq "$symbol" "$DLL_DIR/libvkd3d-1.imports.txt"; then
+              echo "Missing dynamic-loader import: $symbol" >&2
+              exit 1
+            fi
+          done
+
+          VULKAN_DLL_NAME="${SONAME_LIBVULKAN:-vulkan-1.dll}"
+          if ! strings -a "$DLL_DIR/libvkd3d-1.dll" | grep -Fxq "$VULKAN_DLL_NAME"; then
+            echo "Expected runtime Vulkan loader name '$VULKAN_DLL_NAME' was not found in libvkd3d-1.dll" >&2
+            exit 1
+          fi
+          echo "Verified runtime Vulkan loading through $VULKAN_DLL_NAME (no direct PE import expected)."
 
           cat > "$DLL_DIR/build-info.txt" <<EOF
           Repository: $GITHUB_REPOSITORY
           Commit: $GITHUB_SHA
           Architecture: $ARCH
           Target: $TRIPLE
-          Vulkan import library: vulkan-libs/$ARCH/libvulkan.a
+          Vulkan runtime loading: dynamic via $SONAME_LIBVULKAN
+          Vulkan import library artifact: generated separately; not linked into vkd3d DLLs
           EOF
 
           echo "Built and verified vkd3d Windows DLLs for $ARCH"
