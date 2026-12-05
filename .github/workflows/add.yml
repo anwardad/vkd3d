@@ -26,24 +26,12 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-
           sudo apt-get install -y \
-            autoconf \
-            automake \
-            libtool \
-            pkg-config \
-            make \
-            gcc \
-            g++ \
-            flex \
-            bison \
-            perl \
-            libjson-perl \
-            spirv-headers \
-            libvulkan-dev \
-            libxcb1-dev \
-            libncurses5-dev \
-            wine64-tools
+            autoconf automake libtool pkg-config \
+            make gcc g++ flex bison perl \
+            libjson-perl spirv-headers \
+            libvulkan-dev libxcb1-dev \
+            libncurses5-dev wine64-tools
 
       - name: Locate WIDL
         run: |
@@ -59,7 +47,6 @@ jobs:
           fi
 
           echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
-
           "$WIDL_BIN" --version || true
 
       - name: Generate configure
@@ -69,14 +56,11 @@ jobs:
         run: |
           mkdir -p build-linux
           cd build-linux
-
-          ../configure \
-            --prefix="$PWD/install"
+          ../configure --prefix="$PWD/install"
 
       - name: Compile Linux
         run: |
           cd build-linux
-
           make -j2
           make install
 
@@ -89,7 +73,7 @@ jobs:
 
 
   # ==========================================
-  # WINDOWS MINGW CROSS COMPILATION
+  # WINDOWS CROSS COMPILATION
   # ==========================================
 
   build-windows:
@@ -118,27 +102,17 @@ jobs:
           sudo apt-get update
 
           sudo apt-get install -y \
-            autoconf \
-            automake \
-            libtool \
-            pkg-config \
-            make \
-            flex \
-            bison \
-            perl \
-            libjson-perl \
-            wine64-tools \
-            spirv-headers \
-            libvulkan-dev \
-            libxcb1-dev \
-            libncurses5-dev \
-            gcc-mingw-w64 \
-            mingw-w64 \
-            mingw-w64-tools
+            autoconf automake libtool pkg-config \
+            make gcc g++ flex bison perl \
+            libjson-perl wine64-tools \
+            spirv-headers libvulkan-dev \
+            libxcb1-dev libncurses5-dev \
+            gcc-mingw-w64 mingw-w64 \
+            mingw-w64-tools git
 
 
       # ----------------------------------------
-      # PREPARE VULKAN AND SPIR-V HEADERS
+      # PREPARE VULKAN HEADERS
       # ----------------------------------------
 
       - name: Prepare Vulkan headers
@@ -149,32 +123,76 @@ jobs:
 
           mkdir -p "$HEADER_DIR"
 
-          # Vulkan headers
           cp -a /usr/include/vulkan "$HEADER_DIR/"
-
-          # Vulkan video headers (IMPORTANT)
           cp -a /usr/include/vk_video "$HEADER_DIR/"
-
-          # SPIR-V headers
           cp -a /usr/include/spirv "$HEADER_DIR/"
-
-          echo "Checking required headers..."
 
           test -f "$HEADER_DIR/vulkan/vulkan.h"
           test -f "$HEADER_DIR/vulkan/vulkan_core.h"
-          test -f "$HEADER_DIR/vk_video/vulkan_video_codecs_common.h"
           test -f "$HEADER_DIR/spirv/unified1/spirv.h"
-
-          echo "All Vulkan and SPIR-V headers found."
 
           echo "VULKAN_HEADER_DIR=$HEADER_DIR" >> "$GITHUB_ENV"
 
+          echo "Vulkan headers prepared."
+
 
       # ----------------------------------------
-      # VERIFY MINGW CAN READ VULKAN HEADERS
+      # DOWNLOAD OFFICIAL VULKAN EXPORTS
       # ----------------------------------------
 
-      - name: Test MinGW Vulkan headers
+      - name: Get Vulkan Loader definitions
+        run: |
+          set -eux
+
+          git clone --depth 1 \
+            https://github.com/KhronosGroup/Vulkan-Loader.git \
+            "$RUNNER_TEMP/Vulkan-Loader"
+
+          test -f "$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
+
+          echo "Vulkan export definitions downloaded."
+
+
+      # ----------------------------------------
+      # GENERATE WINDOWS IMPORT LIBRARY
+      # ----------------------------------------
+
+      - name: Generate Vulkan import library
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eux
+
+          DLLTOOL="${ARCH}-w64-mingw32-dlltool"
+
+          LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
+
+          DEF_FILE="$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
+
+          mkdir -p "$LIB_DIR"
+
+          "$DLLTOOL" \
+            --input-def "$DEF_FILE" \
+            --dllname vulkan-1.dll \
+            --output-lib "$LIB_DIR/libvulkan.a"
+
+          # Also provide the conventional Vulkan library name.
+          cp "$LIB_DIR/libvulkan.a" \
+             "$LIB_DIR/libvulkan-1.a"
+
+          test -s "$LIB_DIR/libvulkan.a"
+
+          echo "VULKAN_LIB_DIR=$LIB_DIR" >> "$GITHUB_ENV"
+
+          echo "Generated Vulkan import library:"
+          ls -lh "$LIB_DIR"
+
+
+      # ----------------------------------------
+      # TEST VULKAN LINKING
+      # ----------------------------------------
+
+      - name: Test MinGW Vulkan linking
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -182,15 +200,20 @@ jobs:
 
           CC="${ARCH}-w64-mingw32-gcc"
 
-          echo "Testing compiler: $CC"
+          HEADER_DIR="$VULKAN_HEADER_DIR"
+          LIB_DIR="$VULKAN_LIB_DIR"
 
-          printf '#include <vulkan/vulkan.h>\nint main(void) { return 0; }\n' \
-            | "$CC" \
-                -I"$VULKAN_HEADER_DIR" \
-                -x c \
-                -fsyntax-only -
+          printf '#include <vulkan/vulkan.h>\nint main(void) { return vkGetInstanceProcAddr(0, "vkCreateInstance") == 0; }\n' \
+            > "$RUNNER_TEMP/vulkan-test.c"
 
-          echo "Vulkan headers successfully detected by MinGW."
+          "$CC" \
+            -I"$HEADER_DIR" \
+            "$RUNNER_TEMP/vulkan-test.c" \
+            -L"$LIB_DIR" \
+            -lvulkan \
+            -o "$RUNNER_TEMP/vulkan-test.exe"
+
+          echo "Vulkan headers and import library work."
 
 
       # ----------------------------------------
@@ -233,11 +256,8 @@ jobs:
         run: |
           set -eux
 
-          HEADER_DIR="$VULKAN_HEADER_DIR"
-
-          export CPPFLAGS="-I$HEADER_DIR"
-
-          echo "Using headers: $CPPFLAGS"
+          export CPPFLAGS="-I$VULKAN_HEADER_DIR"
+          export LDFLAGS="-L$VULKAN_LIB_DIR"
 
           mkdir -p "build-win-$ARCH"
 
@@ -262,7 +282,6 @@ jobs:
           cd "build-win-$ARCH"
 
           make -j2
-
           make install
 
 
