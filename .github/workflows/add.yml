@@ -11,6 +11,7 @@ jobs:
   build-linux:
     name: Linux (GCC)
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,13 +27,34 @@ jobs:
             libtool \
             pkg-config \
             make \
+            gcc \
+            g++ \
             flex \
             bison \
+            perl \
+            libjson-perl \
             spirv-headers \
             libvulkan-dev \
             libxcb1-dev \
             libncurses5-dev \
-            libjson-perl
+            wine64-tools
+
+      - name: Locate WIDL
+        run: |
+          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
+
+          if [ -z "$WIDL_BIN" ] && [ -x /usr/lib/wine/widl ]; then
+            WIDL_BIN="/usr/lib/wine/widl"
+          fi
+
+          if [ -z "$WIDL_BIN" ]; then
+            echo "ERROR: WIDL compiler not found!"
+            exit 1
+          fi
+
+          echo "Using WIDL: $WIDL_BIN"
+          "$WIDL_BIN" --version || true
+          echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
 
       - name: Generate configure script
         run: ./autogen.sh
@@ -57,18 +79,20 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    name: Windows (MinGW cross‑compile)
+    name: Windows MinGW (${{ matrix.arch }})
     runs-on: ubuntu-latest
+
     strategy:
       matrix:
         arch: [ x86_64, i686 ]
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install MinGW and dependencies
+      - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -79,23 +103,45 @@ jobs:
             make \
             flex \
             bison \
-            wine-tools \
+            perl \
+            libjson-perl \
+            wine64-tools \
             spirv-headers \
             libvulkan-dev \
+            libxcb1-dev \
+            libncurses5-dev \
             gcc-mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }} \
-            mingw-w64-${{ matrix.arch }}-dev
+            mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }}-dev
+
+      - name: Locate WIDL
+        run: |
+          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
+
+          if [ -z "$WIDL_BIN" ] && [ -x /usr/lib/wine/widl ]; then
+            WIDL_BIN="/usr/lib/wine/widl"
+          fi
+
+          if [ -z "$WIDL_BIN" ]; then
+            echo "ERROR: WIDL compiler not found!"
+            exit 1
+          fi
+
+          echo "Using WIDL: $WIDL_BIN"
+          "$WIDL_BIN" --version || true
+          echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
 
       - name: Generate configure script
         run: ./autogen.sh
 
-      - name: Configure for Windows (${{ matrix.arch }})
+      - name: Configure Windows
         run: |
           mkdir -p build-win-${{ matrix.arch }}
           cd build-win-${{ matrix.arch }}
+
           ../configure \
             --host=${{ matrix.arch }}-w64-mingw32 \
             --prefix=$PWD/install \
-            --enable-tests=no \
+            --disable-tests \
             CPPFLAGS="-I/usr/include"
 
       - name: Compile
