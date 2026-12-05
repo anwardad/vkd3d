@@ -10,7 +10,7 @@ on:
 jobs:
   build-linux:
     name: Linux (GCC)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -22,53 +22,37 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            autoconf \
-            automake \
-            libtool \
-            pkg-config \
-            make \
-            gcc \
-            g++ \
-            flex \
-            bison \
-            perl \
-            libjson-perl \
-            spirv-headers \
-            libvulkan-dev \
-            libxcb1-dev \
-            libncurses5-dev \
-            wine64-tools
+            autoconf automake libtool pkg-config \
+            make gcc g++ flex bison perl \
+            libjson-perl spirv-headers \
+            libvulkan-dev libxcb1-dev \
+            libncurses5-dev wine64-tools
 
       - name: Locate WIDL
         run: |
-          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
-
-          if [ -z "$WIDL_BIN" ] && [ -x /usr/lib/wine/widl ]; then
-            WIDL_BIN="/usr/lib/wine/widl"
-          fi
+          WIDL_BIN=$(command -v widl || command -v widl-stable || true)
 
           if [ -z "$WIDL_BIN" ]; then
-            echo "ERROR: WIDL compiler not found!"
+            echo "ERROR: WIDL not found"
             exit 1
           fi
 
-          echo "Using WIDL: $WIDL_BIN"
-          "$WIDL_BIN" --version || true
           echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
+          "$WIDL_BIN" --version || true
 
-      - name: Generate configure script
+      - name: Generate configure
         run: ./autogen.sh
 
       - name: Configure
         run: |
           mkdir -p build-linux
           cd build-linux
-          ../configure --prefix=$PWD/install
+          ../configure --prefix="$PWD/install"
 
       - name: Compile
         run: |
           cd build-linux
-          make -j$(nproc)
+          make -j2
           make install
 
       - name: Upload Linux artifacts
@@ -80,9 +64,10 @@ jobs:
 
   build-windows:
     name: Windows MinGW (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     strategy:
+      fail-fast: false
       matrix:
         arch: [ x86_64, i686 ]
 
@@ -96,58 +81,63 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            autoconf \
-            automake \
-            libtool \
-            pkg-config \
-            make \
-            flex \
-            bison \
-            perl \
-            libjson-perl \
-            wine64-tools \
-            spirv-headers \
-            libvulkan-dev \
-            libxcb1-dev \
-            libncurses5-dev \
-            gcc-mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }} \
-            mingw-w64-${{ matrix.arch == 'x86_64' && 'x86-64' || 'i686' }}-dev
+            autoconf automake libtool pkg-config \
+            make flex bison perl libjson-perl \
+            wine64-tools spirv-headers libvulkan-dev \
+            libxcb1-dev libncurses5-dev \
+            gcc-mingw-w64 \
+            mingw-w64 \
+            mingw-w64-tools
+
+      - name: Prepare Vulkan headers for MinGW
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/vulkan-headers"
+
+          cp -a /usr/include/vulkan \
+            "$GITHUB_WORKSPACE/vulkan-headers/"
+
+          cp -a /usr/include/spirv \
+            "$GITHUB_WORKSPACE/vulkan-headers/"
+
+          test -f "$GITHUB_WORKSPACE/vulkan-headers/vulkan/vulkan.h"
+          test -f "$GITHUB_WORKSPACE/vulkan-headers/spirv/unified1/spirv.h"
+
+          echo "Vulkan headers prepared successfully"
 
       - name: Locate WIDL
         run: |
-          WIDL_BIN="$(command -v widl || command -v widl-stable || true)"
-
-          if [ -z "$WIDL_BIN" ] && [ -x /usr/lib/wine/widl ]; then
-            WIDL_BIN="/usr/lib/wine/widl"
-          fi
+          WIDL_BIN=$(command -v widl || command -v widl-stable || true)
 
           if [ -z "$WIDL_BIN" ]; then
-            echo "ERROR: WIDL compiler not found!"
+            echo "ERROR: WIDL not found"
             exit 1
           fi
 
-          echo "Using WIDL: $WIDL_BIN"
-          "$WIDL_BIN" --version || true
           echo "WIDL=$WIDL_BIN" >> "$GITHUB_ENV"
+          "$WIDL_BIN" --version || true
 
-      - name: Generate configure script
+      - name: Generate configure
         run: ./autogen.sh
 
       - name: Configure Windows
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          mkdir -p build-win-${{ matrix.arch }}
-          cd build-win-${{ matrix.arch }}
+          mkdir -p "build-win-$ARCH"
+          cd "build-win-$ARCH"
 
           ../configure \
-            --host=${{ matrix.arch }}-w64-mingw32 \
-            --prefix=$PWD/install \
+            --host="$ARCH-w64-mingw32" \
+            --prefix="$PWD/install" \
             --disable-tests \
-            CPPFLAGS="-I/usr/include"
+            CPPFLAGS="-I$GITHUB_WORKSPACE/vulkan-headers"
 
       - name: Compile
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          cd build-win-${{ matrix.arch }}
-          make -j$(nproc)
+          cd "build-win-$ARCH"
+          make -j2
           make install
 
       - name: Upload Windows artifacts
