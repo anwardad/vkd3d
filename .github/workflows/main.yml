@@ -1,0 +1,266 @@
+name: Generate Vulkan Import Library
+
+'on':
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-vulkan-lib:
+    name: Generate Vulkan import library (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, i686]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW tools
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            binutils-mingw-w64 \
+            gcc-mingw-w64-x86-64 \
+            gcc-mingw-w64-i686
+
+      - name: Get official Vulkan loader definitions and headers
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          git clone --depth 1 \
+            https://github.com/KhronosGroup/Vulkan-Loader.git \
+            "$RUNNER_TEMP/Vulkan-Loader"
+
+          git clone --depth 1 \
+            https://github.com/KhronosGroup/Vulkan-Headers.git \
+            "$RUNNER_TEMP/Vulkan-Headers"
+
+          DEF_FILE="$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
+          VULKAN_INCLUDE_DIR="$RUNNER_TEMP/Vulkan-Headers/include"
+
+          test -s "$DEF_FILE"
+          test -s "$VULKAN_INCLUDE_DIR/vulkan/vulkan.h"
+
+          echo "DEF_FILE=$DEF_FILE" >> "$GITHUB_ENV"
+          echo "VULKAN_INCLUDE_DIR=$VULKAN_INCLUDE_DIR" >> "$GITHUB_ENV"
+
+      - name: Generate architecture-correct import library
+        env:
+          ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          CC="${ARCH}-w64-mingw32-gcc"
+          DLLTOOL="${ARCH}-w64-mingw32-dlltool"
+          NM="${ARCH}-w64-mingw32-nm"
+          OBJDUMP="${ARCH}-w64-mingw32-objdump"
+
+          LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
+          REF_C="$RUNNER_TEMP/vulkan-import-references.c"
+          REF_O="$RUNNER_TEMP/vulkan-import-references.o"
+          TEST_EXE="$RUNNER_TEMP/vulkan-import-test.exe"
+          TEST_IMPORTS="$RUNNER_TEMP/vulkan-import-test.imports"
+
+          mkdir -p "$LIB_DIR"
+          command -v "$CC"
+          command -v "$DLLTOOL"
+          command -v "$NM"
+          command -v "$OBJDUMP"
+
+          # Create one typed reference for every export in the official .def.
+          # The compiler then emits the correct target-ABI symbol names. On
+          # i686, this gives us the actual stdcall @N suffix for each function.
+          python3 - "$DEF_FILE" "$REF_C" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          def_file = Path(sys.argv[1])
+          c_file = Path(sys.argv[2])
+
+          exports = []
+          in_exports = False
+          for raw_line in def_file.read_text(encoding="utf-8").splitlines():
+              line = raw_line.strip()
+              if not line or line.startswith((";", "#")):
+                  continue
+              if line.upper() == "EXPORTS":
+                  in_exports = True
+                  continue
+              if not in_exports:
+                  continue
+
+              name = line.split()[0]
+              if name.startswith("vk") and re.fullmatch(r"vk[A-Za-z0-9_]+", name):
+                  exports.append(name)
+
+          if not exports:
+              raise SystemExit(f"No Vulkan exports were found in {def_file}")
+          if len(exports) != len(set(exports)):
+              raise SystemExit("The Vulkan .def contains duplicate export names")
+
+          lines = [
+              "#define VK_USE_PLATFORM_WIN32_KHR 1",
+              "#include <vulkan/vulkan.h>",
+              "",
+              "/* Keep typed references to every exported function. */",
+          ]
+          for name in exports:
+              lines.append(f"PFN_{name} volatile ref_{name} = &{name};")
+          lines.extend([
+              "",
+              "int main(void)",
+              "{",
+              f"    return ref_{exports[0]} == (PFN_{exports[0]})0;",
+              "}",
+              "",
+          ])
+          c_file.write_text("\n".join(lines), encoding="utf-8")
+          print(f"Generated typed references for {len(exports)} Vulkan exports")
+          PY
+
+          # Compile against the official Vulkan headers for this target ABI.
+          "$CC" \
+            -std=c11 \
+            -O0 \
+            -fno-lto \
+            -I"$VULKAN_INCLUDE_DIR" \
+            -c "$REF_C" \
+            -o "$REF_O"
+
+          IMPORT_DEF="$DEF_FILE"
+
+          if [ "$ARCH" = "i686" ]; then
+            IMPORT_DEF="$RUNNER_TEMP/vulkan-1-i686.def"
+
+            # Derive decorated i686 stdcall names from the compiler's own
+            # undefined-symbol table. Do not guess @N values: argument sizes
+            # differ between Vulkan functions.
+            python3 - "$DEF_FILE" "$REF_O" "$NM" "$IMPORT_DEF" <<'PY'
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          source_def = Path(sys.argv[1])
+          object_file = sys.argv[2]
+          nm = sys.argv[3]
+          output_def = Path(sys.argv[4])
+
+          exports = []
+          in_exports = False
+          for raw_line in source_def.read_text(encoding="utf-8").splitlines():
+              line = raw_line.strip()
+              if not line or line.startswith((";", "#")):
+                  continue
+              if line.upper() == "EXPORTS":
+                  in_exports = True
+                  continue
+              if not in_exports:
+                  continue
+              name = line.split()[0]
+              if name.startswith("vk") and re.fullmatch(r"vk[A-Za-z0-9_]+", name):
+                  exports.append(name)
+
+          nm_output = subprocess.check_output(
+              [nm, "-u", object_file], text=True, stderr=subprocess.STDOUT
+          )
+
+          decorated = {}
+          for line in nm_output.splitlines():
+              fields = line.split()
+              if not fields:
+                  continue
+              symbol = fields[-1]
+              match = re.search(r"(vk[A-Za-z0-9_]+)@(\d+)$", symbol)
+              if match:
+                  name, stack_bytes = match.groups()
+                  decorated[name] = int(stack_bytes)
+
+          missing = [name for name in exports if name not in decorated]
+          if missing:
+              print("Could not derive i686 stdcall names for:", file=sys.stderr)
+              for name in missing:
+                  print(f"  {name}", file=sys.stderr)
+              print("Compiler undefined symbols were:", file=sys.stderr)
+              print(nm_output, file=sys.stderr)
+              raise SystemExit(1)
+
+          lines = ["LIBRARY vulkan-1.dll", "", "EXPORTS"]
+          lines.extend(f"    {name}@{decorated[name]}" for name in exports)
+          output_def.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+          print(f"Generated {len(exports)} i686 stdcall import names from compiler output")
+          print("Example:", next(
+              f"{name}@{decorated[name]}" for name in exports
+              if name == "vkGetInstanceProcAddr"
+          ))
+          PY
+
+            # Keep @N on the import-library symbol so MinGW resolves its
+            # stdcall reference, but remove @N from the DLL lookup name because
+            # Vulkan-Loader exports undecorated names such as vkGetInstanceProcAddr.
+            "$DLLTOOL" \
+              --input-def "$IMPORT_DEF" \
+              --dllname vulkan-1.dll \
+              --kill-at \
+              --output-lib "$LIB_DIR/libvulkan.a"
+          else
+            "$DLLTOOL" \
+              --input-def "$IMPORT_DEF" \
+              --dllname vulkan-1.dll \
+              --output-lib "$LIB_DIR/libvulkan.a"
+          fi
+
+          cp "$LIB_DIR/libvulkan.a" "$LIB_DIR/libvulkan-1.a"
+          test -s "$LIB_DIR/libvulkan.a"
+
+          echo "=== Import-library symbol check ($ARCH) ==="
+          "$NM" -g "$LIB_DIR/libvulkan.a" > "$RUNNER_TEMP/vulkan-import-library.nm"
+
+          if [ "$ARCH" = "i686" ]; then
+            grep -F 'vkGetInstanceProcAddr@8' "$RUNNER_TEMP/vulkan-import-library.nm"
+          else
+            grep -F 'vkGetInstanceProcAddr' "$RUNNER_TEMP/vulkan-import-library.nm"
+          fi
+
+          # Link the object that references every Vulkan export. No
+          # --enable-stdcall-fixup is used: every symbol must match exactly.
+          "$CC" \
+            "$REF_O" \
+            -L"$LIB_DIR" \
+            -lvulkan \
+            -o "$TEST_EXE"
+
+          test -s "$TEST_EXE"
+
+          # Confirm that the generated PE import table requests the plain DLL
+          # export name, not the compiler's stdcall-decorated name.
+          "$OBJDUMP" -p "$TEST_EXE" > "$TEST_IMPORTS"
+          grep -F 'DLL Name: vulkan-1.dll' "$TEST_IMPORTS"
+          grep -F 'vkGetInstanceProcAddr' "$TEST_IMPORTS"
+          if [ "$ARCH" = "i686" ]; then
+            if grep -F 'vkGetInstanceProcAddr@8' "$TEST_IMPORTS"; then
+              echo "Unexpected stdcall suffix in the Vulkan DLL import name" >&2
+              exit 1
+            fi
+          fi
+
+          echo "MinGW $ARCH successfully linked all Vulkan exports against libvulkan.a"
+
+      - name: Upload import library
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-import-library-${{ matrix.arch }}
+          path: |
+            vulkan-libs/${{ matrix.arch }}/libvulkan.a
+            vulkan-libs/${{ matrix.arch }}/libvulkan-1.a
+          if-no-files-found: error
