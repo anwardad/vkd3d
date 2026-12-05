@@ -24,22 +24,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            autoconf \
-            automake \
-            libtool \
-            pkg-config \
-            make \
-            gcc \
-            g++ \
-            flex \
-            bison \
-            perl \
-            libjson-perl \
-            spirv-headers \
-            libvulkan-dev \
-            libxcb1-dev \
-            libncurses5-dev \
-            wine64-tools
+            autoconf automake libtool pkg-config make \
+            gcc g++ flex bison perl libjson-perl \
+            spirv-headers libvulkan-dev libxcb1-dev \
+            libncurses5-dev wine64-tools
 
       - name: Locate WIDL
         run: |
@@ -58,20 +46,16 @@ jobs:
           echo "Found WIDL: $WIDL"
 
       - name: Generate build files
-        run: |
-          ./autogen.sh
+        run: ./autogen.sh
 
       - name: Configure Linux
-        run: |
-          ./configure --prefix="$PWD/install"
+        run: ./configure --prefix="$PWD/install"
 
       - name: Compile Linux
-        run: |
-          make -j2
+        run: make -j2
 
       - name: Install Linux
-        run: |
-          make install
+        run: make install
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
@@ -99,26 +83,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            autoconf \
-            automake \
-            libtool \
-            pkg-config \
-            make \
-            gcc \
-            g++ \
-            flex \
-            bison \
-            perl \
-            libjson-perl \
-            wine64-tools \
-            spirv-headers \
-            libvulkan-dev \
-            libxcb1-dev \
-            libncurses5-dev \
-            gcc-mingw-w64 \
-            mingw-w64 \
-            mingw-w64-tools \
-            git
+            autoconf automake libtool pkg-config make \
+            gcc g++ flex bison perl libjson-perl \
+            wine64-tools spirv-headers libvulkan-dev \
+            libxcb1-dev libncurses5-dev \
+            gcc-mingw-w64 mingw-w64 mingw-w64-tools git
 
       - name: Prepare Vulkan headers
         run: |
@@ -167,6 +136,10 @@ jobs:
 
           cp "$LIB_DIR/libvulkan.a" "$LIB_DIR/libvulkan-1.a"
 
+          echo "=== Vulkan import library symbols ==="
+          "${ARCH}-w64-mingw32-nm" -g "$LIB_DIR/libvulkan.a" \
+            | grep -i vkGetInstanceProcAddr || true
+
           echo "VULKAN_LIB_DIR=$LIB_DIR" >> "$GITHUB_ENV"
 
       - name: Test MinGW Vulkan linking
@@ -177,12 +150,22 @@ jobs:
           printf '#include <vulkan/vulkan.h>\nint main(void) { return vkGetInstanceProcAddr(0, "vkCreateInstance") == 0; }\n' \
             > "$RUNNER_TEMP/vulkan-test.c"
 
-          "$CC" \
-            -I"$VULKAN_HEADER_DIR" \
-            "$RUNNER_TEMP/vulkan-test.c" \
-            -L"$VULKAN_LIB_DIR" \
-            -lvulkan \
-            -o "$RUNNER_TEMP/vulkan-test.exe"
+          if [ "$ARCH" = "i686" ]; then
+            "$CC" \
+              -I"$VULKAN_HEADER_DIR" \
+              "$RUNNER_TEMP/vulkan-test.c" \
+              -L"$VULKAN_LIB_DIR" \
+              -lvulkan \
+              -Wl,--enable-stdcall-fixup \
+              -o "$RUNNER_TEMP/vulkan-test.exe"
+          else
+            "$CC" \
+              -I"$VULKAN_HEADER_DIR" \
+              "$RUNNER_TEMP/vulkan-test.c" \
+              -L"$VULKAN_LIB_DIR" \
+              -lvulkan \
+              -o "$RUNNER_TEMP/vulkan-test.exe"
+          fi
 
           echo "Vulkan linking test passed for $ARCH."
 
@@ -203,15 +186,19 @@ jobs:
           echo "Found WIDL: $WIDL"
 
       - name: Generate build files
-        run: |
-          ./autogen.sh
+        run: ./autogen.sh
 
       - name: Configure Windows
         run: |
           ARCH="${{ matrix.arch }}"
 
           export CPPFLAGS="-I$VULKAN_HEADER_DIR"
-          export LDFLAGS="-L$VULKAN_LIB_DIR"
+
+          if [ "$ARCH" = "i686" ]; then
+            export LDFLAGS="-L$VULKAN_LIB_DIR -Wl,--enable-stdcall-fixup"
+          else
+            export LDFLAGS="-L$VULKAN_LIB_DIR"
+          fi
 
           mkdir -p "build-$ARCH"
           cd "build-$ARCH"
