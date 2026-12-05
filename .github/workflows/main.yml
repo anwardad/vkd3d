@@ -53,14 +53,25 @@ jobs:
             https://github.com/KhronosGroup/Vulkan-Headers.git \
             "$RUNNER_TEMP/Vulkan-Headers"
 
+          # vkd3d checks for SPIR-V unified1 headers separately from Vulkan-Headers.
+          # A host /usr/include directory is not automatically visible to MinGW,
+          # so provide the Khronos headers explicitly to the cross compiler.
+          git clone --depth 1 \
+            https://github.com/KhronosGroup/SPIRV-Headers.git \
+            "$RUNNER_TEMP/SPIRV-Headers"
+
           DEF_FILE="$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
           VULKAN_INCLUDE_DIR="$RUNNER_TEMP/Vulkan-Headers/include"
+          SPIRV_INCLUDE_DIR="$RUNNER_TEMP/SPIRV-Headers/include"
 
           test -s "$DEF_FILE"
           test -s "$VULKAN_INCLUDE_DIR/vulkan/vulkan.h"
+          test -s "$SPIRV_INCLUDE_DIR/spirv/unified1/spirv.h"
+          test -s "$SPIRV_INCLUDE_DIR/spirv/unified1/GLSL.std.450.h"
 
           echo "DEF_FILE=$DEF_FILE" >> "$GITHUB_ENV"
           echo "VULKAN_INCLUDE_DIR=$VULKAN_INCLUDE_DIR" >> "$GITHUB_ENV"
+          echo "SPIRV_INCLUDE_DIR=$SPIRV_INCLUDE_DIR" >> "$GITHUB_ENV"
 
       - name: Generate architecture-correct import library
         env:
@@ -286,6 +297,8 @@ jobs:
 
           test -s "$LIB_DIR/libvulkan.a"
           test -s "$VULKAN_INCLUDE_DIR/vulkan/vulkan.h"
+          test -s "$SPIRV_INCLUDE_DIR/spirv/unified1/spirv.h"
+          test -s "$SPIRV_INCLUDE_DIR/spirv/unified1/GLSL.std.450.h"
 
           # widl is a host executable: it runs on Ubuntu while generating
           # headers for the Windows target.
@@ -297,7 +310,8 @@ jobs:
             echo "widl was not found; wine64-tools must provide it" >&2
             exit 1
           fi
-          "$WIDL_BIN" --version || "$WIDL_BIN" -V || true
+          # Wine widl uses -V for its version option (not --version).
+          "$WIDL_BIN" -V
 
           export CC="$TRIPLE-gcc"
           export AR="$TRIPLE-ar"
@@ -305,7 +319,9 @@ jobs:
           export NM="$TRIPLE-nm"
           export STRIP="$TRIPLE-strip"
           export WIDL="$WIDL_BIN"
-          export CPPFLAGS="-I$VULKAN_INCLUDE_DIR -DVK_USE_PLATFORM_WIN32_KHR ${CPPFLAGS:-}"
+          # Both include roots must be visible to the MinGW cross compiler.
+          # SPIRV-Headers supplies spirv/unified1/{spirv,GLSL.std.450}.h.
+          export CPPFLAGS="-I$VULKAN_INCLUDE_DIR -I$SPIRV_INCLUDE_DIR -DVK_USE_PLATFORM_WIN32_KHR ${CPPFLAGS:-}"
           export VULKAN_LIBS="-L$LIB_DIR -lvulkan"
           export SONAME_LIBVULKAN="vulkan-1.dll"
 
