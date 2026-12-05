@@ -332,7 +332,9 @@ jobs:
           ./configure \
             --host="$TRIPLE" \
             --prefix=/usr/local \
-            --disable-demos
+            --disable-demos \
+            --disable-tests \
+            --without-ncurses
 
           make -j"$(nproc)"
           make install DESTDIR="$INSTALL_ROOT"
