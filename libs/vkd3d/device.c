@@ -1830,7 +1830,10 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
     }
 
     if (device->vk_info.device_limits.maxPerStageDescriptorSamplers <= 16)
-        device->feature_options.ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_1;
+    {
+        FIXME("Forcing resource binding tier 2.\n");
+        device->feature_options.ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_2;
+    }
     else if (device->vk_info.device_limits.maxPerStageDescriptorUniformBuffers <= 14)
         device->feature_options.ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_2;
     else
