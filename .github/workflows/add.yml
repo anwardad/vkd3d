@@ -1,10 +1,10 @@
-name: Build Vulkan Import Library
+name: Generate Vulkan Import Library
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-vulkan-lib:
+  generate-vulkan-lib:
     runs-on: ubuntu-latest
     strategy:
       matrix:
