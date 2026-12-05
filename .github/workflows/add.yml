@@ -1,37 +1,238 @@
-- name: Generate Vulkan import library
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          set -eux
+name: Build VKD3D
 
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    name: Build Linux
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            make \
+            gcc \
+            g++ \
+            flex \
+            bison \
+            perl \
+            libjson-perl \
+            spirv-headers \
+            libvulkan-dev \
+            libxcb1-dev \
+            libncurses5-dev \
+            wine64-tools
+
+      - name: Locate WIDL
+        run: |
+          WIDL="$(command -v widl || command -v widl-stable || true)"
+
+          if [ -z "$WIDL" ] && [ -x /usr/lib/wine/widl ]; then
+            WIDL="/usr/lib/wine/widl"
+          fi
+
+          if [ -z "$WIDL" ]; then
+            echo "WIDL was not found."
+            exit 1
+          fi
+
+          echo "WIDL=$WIDL" >> "$GITHUB_ENV"
+          echo "Found WIDL: $WIDL"
+
+      - name: Generate build files
+        run: |
+          ./autogen.sh
+
+      - name: Configure Linux
+        run: |
+          ./configure --prefix="$PWD/install"
+
+      - name: Compile Linux
+        run: |
+          make -j2
+
+      - name: Install Linux
+        run: |
+          make install
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-linux
+          path: install/
+
+
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - x86_64
+          - i686
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            make \
+            gcc \
+            g++ \
+            flex \
+            bison \
+            perl \
+            libjson-perl \
+            wine64-tools \
+            spirv-headers \
+            libvulkan-dev \
+            libxcb1-dev \
+            libncurses5-dev \
+            gcc-mingw-w64 \
+            mingw-w64 \
+            mingw-w64-tools \
+            git
+
+      - name: Prepare Vulkan headers
+        run: |
+          HEADER_DIR="$GITHUB_WORKSPACE/vulkan-headers"
+
+          mkdir -p "$HEADER_DIR"
+
+          cp -r /usr/include/vulkan "$HEADER_DIR/"
+          cp -r /usr/include/vk_video "$HEADER_DIR/"
+          cp -r /usr/include/spirv "$HEADER_DIR/"
+
+          test -f "$HEADER_DIR/vulkan/vulkan.h"
+
+          echo "VULKAN_HEADER_DIR=$HEADER_DIR" >> "$GITHUB_ENV"
+
+      - name: Download Vulkan Loader definition
+        run: |
+          git clone --depth 1 \
+            https://github.com/KhronosGroup/Vulkan-Loader.git \
+            "$RUNNER_TEMP/Vulkan-Loader"
+
+          test -f "$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
+
+          echo "DEF_FILE=$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def" >> "$GITHUB_ENV"
+
+      - name: Generate Vulkan import library
+        run: |
+          ARCH="${{ matrix.arch }}"
           DLLTOOL="${ARCH}-w64-mingw32-dlltool"
 
           LIB_DIR="$GITHUB_WORKSPACE/vulkan-libs/$ARCH"
-
-          DEF_FILE="$RUNNER_TEMP/Vulkan-Loader/loader/vulkan-1.def"
-
           mkdir -p "$LIB_DIR"
 
           if [ "$ARCH" = "i686" ]; then
-            # Generate 32-bit stdcall-compatible aliases.
             "$DLLTOOL" \
               --input-def "$DEF_FILE" \
               --dllname vulkan-1.dll \
               --add-stdcall-alias \
               --output-lib "$LIB_DIR/libvulkan.a"
           else
-            # Normal 64-bit import library.
             "$DLLTOOL" \
               --input-def "$DEF_FILE" \
               --dllname vulkan-1.dll \
               --output-lib "$LIB_DIR/libvulkan.a"
           fi
 
-          cp "$LIB_DIR/libvulkan.a" \
-             "$LIB_DIR/libvulkan-1.a"
-
-          test -s "$LIB_DIR/libvulkan.a"
+          cp "$LIB_DIR/libvulkan.a" "$LIB_DIR/libvulkan-1.a"
 
           echo "VULKAN_LIB_DIR=$LIB_DIR" >> "$GITHUB_ENV"
 
-          ls -lh "$LIB_DIR"
+      - name: Test MinGW Vulkan linking
+        run: |
+          ARCH="${{ matrix.arch }}"
+          CC="${ARCH}-w64-mingw32-gcc"
+
+          printf '#include <vulkan/vulkan.h>\nint main(void) { return vkGetInstanceProcAddr(0, "vkCreateInstance") == 0; }\n' \
+            > "$RUNNER_TEMP/vulkan-test.c"
+
+          "$CC" \
+            -I"$VULKAN_HEADER_DIR" \
+            "$RUNNER_TEMP/vulkan-test.c" \
+            -L"$VULKAN_LIB_DIR" \
+            -lvulkan \
+            -o "$RUNNER_TEMP/vulkan-test.exe"
+
+          echo "Vulkan linking test passed for $ARCH."
+
+      - name: Locate WIDL
+        run: |
+          WIDL="$(command -v widl || command -v widl-stable || true)"
+
+          if [ -z "$WIDL" ] && [ -x /usr/lib/wine/widl ]; then
+            WIDL="/usr/lib/wine/widl"
+          fi
+
+          if [ -z "$WIDL" ]; then
+            echo "WIDL was not found."
+            exit 1
+          fi
+
+          echo "WIDL=$WIDL" >> "$GITHUB_ENV"
+          echo "Found WIDL: $WIDL"
+
+      - name: Generate build files
+        run: |
+          ./autogen.sh
+
+      - name: Configure Windows
+        run: |
+          ARCH="${{ matrix.arch }}"
+
+          export CPPFLAGS="-I$VULKAN_HEADER_DIR"
+          export LDFLAGS="-L$VULKAN_LIB_DIR"
+
+          mkdir -p "build-$ARCH"
+          cd "build-$ARCH"
+
+          ../configure \
+            --host="$ARCH-w64-mingw32" \
+            --prefix="$PWD/install" \
+            --disable-tests
+
+      - name: Compile Windows
+        run: |
+          cd "build-${{ matrix.arch }}"
+          make -j2
+
+      - name: Install Windows
+        run: |
+          cd "build-${{ matrix.arch }}"
+          make install
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-win-${{ matrix.arch }}
+          path: build-${{ matrix.arch }}/install/
