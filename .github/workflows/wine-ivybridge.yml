@@ -1,10 +1,10 @@
-name: Build Wine 11.15 with modified VKD3D
+name: Build Wine 11.15 x86_64 with modified VKD3D
 
 on:
   workflow_dispatch:
     inputs:
       sdk_run_id:
-        description: "Successful run ID that contains vkd3d-windows-sdk-i686 and vkd3d-windows-sdk-x86_64"
+        description: "Successful run ID containing vkd3d-windows-sdk-x86_64"
         required: true
         type: string
         default: "47618396708"
@@ -14,20 +14,10 @@ permissions:
   contents: read
 
 jobs:
-  build-wined3d:
-    name: Wine 11.15 / ${{ matrix.arch }} PE module
+  build-wine-vkd3d-x86_64:
+    name: Wine 11.15 / x86_64 PE module (external VKD3D)
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            pe_arch: x86_64
-            mingw: x86_64-w64-mingw32
-          - arch: i686
-            pe_arch: i386
-            mingw: i686-w64-mingw32
+    timeout-minutes: 180
 
     steps:
       - name: Install Wine and MinGW build dependencies
@@ -37,9 +27,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
-            gcc-mingw-w64-i686 g++-mingw-w64-i686 \
             gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 \
-            binutils-mingw-w64 \
+            binutils-mingw-w64-x86-64 \
             flex bison perl pkg-config gettext python3 \
             libasound2-dev libdbus-1-dev libfontconfig1-dev libfreetype6-dev \
             libgl1-mesa-dev libglu1-mesa-dev libvulkan-dev \
@@ -52,20 +41,17 @@ jobs:
             libldap2-dev libsane-dev libgphoto2-dev liblcms2-dev \
             libmpg123-dev libopenal-dev libudev-dev
 
-      - name: Download matching VKD3D SDK artifact
+      - name: Download x86_64 VKD3D SDK artifact
         uses: actions/download-artifact@v4
         with:
-          name: vkd3d-windows-sdk-${{ matrix.arch }}
+          name: vkd3d-windows-sdk-x86_64
           path: ${{ runner.temp }}/vkd3d-sdk
           repository: ${{ github.repository }}
           run-id: ${{ inputs.sdk_run_id }}
           github-token: ${{ github.token }}
 
-      - name: Verify SDK layout and MinGW compiler
+      - name: Verify SDK and MinGW import libraries
         shell: bash
-        env:
-          ARCH: ${{ matrix.arch }}
-          MINGW: ${{ matrix.mingw }}
         run: |
           set -euxo pipefail
           SDK="$RUNNER_TEMP/vkd3d-sdk"
@@ -79,9 +65,9 @@ jobs:
           test -s "$SDK/bin/libvkd3d-1.dll"
           test -s "$SDK/bin/libvkd3d-shader-1.dll"
           test -s "$SDK/bin/libvkd3d-utils-1.dll"
-          command -v "$MINGW-gcc"
-          command -v "$MINGW-g++"
-          echo "SDK build metadata:"
+          command -v x86_64-w64-mingw32-gcc
+          command -v x86_64-w64-mingw32-objdump
+          echo "===== SDK build metadata ====="
           cat "$SDK/build-info.txt"
 
       - name: Download Wine 11.15 source
@@ -96,137 +82,174 @@ jobs:
             --strip-components=1 -C "$RUNNER_TEMP/wine-source"
           test -s "$RUNNER_TEMP/wine-source/configure"
           grep -q '11.15' "$RUNNER_TEMP/wine-source/VERSION"
+          grep -E '^(IMPORTS|EXTRAINCL)[[:space:]]*=' \
+            "$RUNNER_TEMP/wine-source/dlls/wined3d/Makefile.in"
 
-      - name: Configure Wine against the external VKD3D SDK
+      - name: Configure 64-bit Wine to use external VKD3D SDK
         shell: bash
-        env:
-          PE_ARCH: ${{ matrix.pe_arch }}
-          ARCH: ${{ matrix.arch }}
         run: |
           set -euxo pipefail
           SRC="$RUNNER_TEMP/wine-source"
           SDK="$RUNNER_TEMP/vkd3d-sdk"
-          BUILD="$RUNNER_TEMP/wine-build-$ARCH"
+          BUILD="$RUNNER_TEMP/wine-build-x86_64"
+
+          # This is the runtime dependency directory on the target PorteuX host.
+          # The installer below places the external VKD3D PE DLLs at this exact path.
+          SYSTEM_DLLPATH="/home/guest/.wine-vkd3d-ivybridge-test/drive_c/windows/system32"
+
           mkdir -p "$BUILD"
           cd "$BUILD"
 
-          export VKD3D_PE_CFLAGS="-I$SDK/include -I$SDK/include/vkd3d"
-          export VKD3D_PE_LIBS="-L$SDK/lib -lvkd3d -lvkd3d-shader -lvkd3d-utils"
+          # Do not use --enable-archs here. Wine 11.15 rejects that option together
+          # with --with-system-dllpath. On an x86_64 host, Wine detects the x86_64
+          # PE target from HOST_ARCH and the installed MinGW compiler.
+          export x86_64_CC=x86_64-w64-mingw32-gcc
+          export VKD3D_PE_CFLAGS="-I$SDK/include/vkd3d -I$SDK/include"
+          export VKD3D_PE_LIBS="-L$SDK/lib -lvkd3d-utils -lvkd3d -lvkd3d-shader"
 
           "$SRC/configure" \
             --enable-win64 \
-            --enable-archs="$PE_ARCH" \
+            --with-mingw \
+            --with-system-dllpath="$SYSTEM_DLLPATH" \
             --disable-tests \
-            2>&1 | tee "$RUNNER_TEMP/configure-$ARCH.log"
+            2>&1 | tee "$RUNNER_TEMP/configure-x86_64.log"
 
-          # Fail rather than silently accepting Wine's bundled VKD3D fallback.
-          if grep -qi 'libvkd3d.*using bundled version' "$RUNNER_TEMP/configure-$ARCH.log"; then
-            echo "Wine configure selected its bundled VKD3D instead of the supplied SDK." >&2
+          echo "===== VKD3D configure checks ====="
+          grep -Ei 'vkd3d|MinGW development files' \
+            "$RUNNER_TEMP/configure-x86_64.log" || true
+
+          # Wine's configure.ac only checks external PE libraries when both
+          # PE_ARCHS and --with-system-dllpath are set. Fail if it fell back.
+          if grep -Eiq 'libvkd3d .*MinGW development files not found.*using bundled version' \
+              "$RUNNER_TEMP/configure-x86_64.log"; then
+            echo "Wine configure fell back to bundled VKD3D; external SDK was not accepted." >&2
             exit 1
           fi
 
-          echo "===== Generated wined3d Makefile VKD3D settings ====="
-          grep -E '^(IMPORTS|EXTRAINCL)[[:space:]]*=' dlls/wined3d/Makefile \
-            | tee "$RUNNER_TEMP/wined3d-config-$ARCH.txt"
-          grep -q -- '-lvkd3d' "$RUNNER_TEMP/wined3d-config-$ARCH.txt"
+          grep -q 'vkd3d_utils.h' "$RUNNER_TEMP/configure-x86_64.log"
+          grep -q 'vkd3d_shader.h' "$RUNNER_TEMP/configure-x86_64.log"
 
-      - name: Build Wine 11.15 with external VKD3D
+          # Makefiles for individual Wine modules are generated by Wine's
+          # makedep stage during the build, so do not grep them before make.
+          echo "Wine configure accepted the external VKD3D checks."
+
+      - name: Build Wine 11.15
         shell: bash
-        env:
-          ARCH: ${{ matrix.arch }}
         run: |
           set -euxo pipefail
-          BUILD="$RUNNER_TEMP/wine-build-$ARCH"
+          BUILD="$RUNNER_TEMP/wine-build-x86_64"
           cd "$BUILD"
-          # Build the complete Wine tree so Wine's generated tools, import
-          # libraries, and the matching wined3d PE module are all produced
-          # through the normal top-level dependency graph.
-          make -j2 2>&1 | tee "$RUNNER_TEMP/build-wine-$ARCH.log"
+          make -j2 2>&1 | tee "$RUNNER_TEMP/build-wine-x86_64.log"
 
-      - name: Verify and package custom wined3d DLL plus VKD3D runtime
+          echo "===== Generated wined3d Makefile VKD3D settings ====="
+          test -s dlls/wined3d/Makefile
+          grep -E '^(IMPORTS|EXTRAINCL)[[:space:]]*=' dlls/wined3d/Makefile \
+            | tee "$RUNNER_TEMP/wined3d-config-x86_64.txt"
+          grep -q -- '-lvkd3d' "$RUNNER_TEMP/wined3d-config-x86_64.txt"
+
+      - name: Verify and package Wine wined3d plus VKD3D runtime
         shell: bash
-        env:
-          ARCH: ${{ matrix.arch }}
-          MINGW: ${{ matrix.mingw }}
         run: |
           set -euxo pipefail
-          BUILD="$RUNNER_TEMP/wine-build-$ARCH"
+          BUILD="$RUNNER_TEMP/wine-build-x86_64"
           SDK="$RUNNER_TEMP/vkd3d-sdk"
-          PACKAGE="$RUNNER_TEMP/package-$ARCH"
+          PACKAGE="$RUNNER_TEMP/package-x86_64"
+          SYSTEM_DLLPATH="/home/guest/.wine-vkd3d-ivybridge-test/drive_c/windows/system32"
           mkdir -p "$PACKAGE"
 
           WINE_D3D=$(find "$BUILD/dlls/wined3d" -type f -iname wined3d.dll -print -quit)
           test -n "$WINE_D3D"
           install -m 0644 "$WINE_D3D" "$PACKAGE/wined3d.dll"
-          install -m 0644 "$SDK/bin/libvkd3d-1.dll" "$PACKAGE/"
-          install -m 0644 "$SDK/bin/libvkd3d-shader-1.dll" "$PACKAGE/"
-          install -m 0644 "$SDK/bin/libvkd3d-utils-1.dll" "$PACKAGE/"
-          cp "$SDK/build-info.txt" "$PACKAGE/vkd3d-build-info.txt"
 
-          objdump -f "$PACKAGE/wined3d.dll" | tee "$PACKAGE/wined3d-format.txt"
-          if [ "$ARCH" = "x86_64" ]; then
-            grep -F 'file format pei-x86-64' "$PACKAGE/wined3d-format.txt"
-          else
-            grep -F 'file format pei-i386' "$PACKAGE/wined3d-format.txt"
-          fi
+          for dll in libvkd3d-1.dll libvkd3d-shader-1.dll libvkd3d-utils-1.dll; do
+            test -s "$SDK/bin/$dll"
+            install -m 0644 "$SDK/bin/$dll" "$PACKAGE/$dll"
+          done
 
-          objdump -p "$PACKAGE/wined3d.dll" | tee "$PACKAGE/wined3d-imports-exports.txt"
+          # The SDK DLLs use MinGW's SEH GCC runtime. Bundle that runtime too,
+          # otherwise Wine may fail to load libvkd3d-1.dll on the target host.
+          GCC_RUNTIME=$(find -L /usr -type f -name libgcc_s_seh-1.dll -print -quit)
+          test -n "$GCC_RUNTIME"
+          install -m 0644 "$GCC_RUNTIME" "$PACKAGE/libgcc_s_seh-1.dll"
+
+          x86_64-w64-mingw32-objdump -f "$PACKAGE/wined3d.dll" \
+            | tee "$PACKAGE/wined3d-format.txt"
+          grep -F 'file format pei-x86-64' "$PACKAGE/wined3d-format.txt"
+
+          x86_64-w64-mingw32-objdump -p "$PACKAGE/wined3d.dll" \
+            | tee "$PACKAGE/wined3d-imports-exports.txt"
           grep -F 'DLL Name: libvkd3d-1.dll' "$PACKAGE/wined3d-imports-exports.txt"
           grep -F 'vkd3d_create_device' "$PACKAGE/wined3d-imports-exports.txt"
 
-          echo "Wine 11.15 wined3d PE module linked against the external VKD3D SDK." > "$PACKAGE/INSTALL.txt"
-          echo "Package architecture: $ARCH" >> "$PACKAGE/INSTALL.txt"
-          cat >> "$PACKAGE/INSTALL.txt" <<'EOF'
+          for dll in "$PACKAGE"/*.dll; do
+            echo "===== $(basename "$dll") imports ====="
+            x86_64-w64-mingw32-objdump -p "$dll" | grep 'DLL Name:' || true
+          done
 
-          Install into a test prefix (do not replace /usr/lib64/wine files):
-            WINEPREFIX="$HOME/.wine-vkd3d-ivybridge-test" ./install-to-prefix.sh
+          cat > "$PACKAGE/INSTALL.txt" <<EOF
+          Wine 11.15 x86_64 wined3d module linked against the external VKD3D SDK.
 
-          Launch The Touryst with:
-            WINEPREFIX="$HOME/.wine-vkd3d-ivybridge-test" \
+          Target Wine prefix:
+            /home/guest/.wine-vkd3d-ivybridge-test
+
+          The Wine build was configured with this external PE dependency path:
+            $SYSTEM_DLLPATH
+
+          Install:
+            WINEPREFIX="\$HOME/.wine-vkd3d-ivybridge-test" ./install-to-prefix.sh
+
+          Launch a 64-bit Direct3D 12 game from its directory with:
+            WINEPREFIX="\$HOME/.wine-vkd3d-ivybridge-test" \\
             WINEDLLOVERRIDES="wined3d=n,b;d3d12=b" wine cengine.exe
 
-          This is a module package, not a complete Wine distribution. It uses
-          the host's Wine 11.15 Unix-side runtime and other builtin modules.
+          This package contains a PE wined3d.dll and its VKD3D PE runtime
+          dependencies. It is not a complete Wine distribution and uses the
+          host's existing Wine 11.15 Unix-side runtime and builtin d3d12.dll.
+          It is specifically configured for the guest user's test prefix path.
           EOF
 
-          # Create an installer that backs up any existing prefix copies first.
-          printf '#!/usr/bin/env bash\nset -euo pipefail\nARCH=%q\n' "$ARCH" > "$PACKAGE/install-to-prefix.sh"
-          cat >> "$PACKAGE/install-to-prefix.sh" <<'EOF'
-          : "${WINEPREFIX:?Set WINEPREFIX to the test prefix before running this script}"
-          test -f "$WINEPREFIX/system.reg" || { echo "Not a Wine prefix: $WINEPREFIX" >&2; exit 1; }
-          WIN="$WINEPREFIX/drive_c/windows"
-          if [ "$ARCH" = "i686" ] && grep -q '^#arch=win64' "$WINEPREFIX/system.reg"; then
-              DEST="$WIN/syswow64"
-          else
-              DEST="$WIN/system32"
+          cat > "$PACKAGE/install-to-prefix.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          PREFIX="${WINEPREFIX:-$HOME/.wine-vkd3d-ivybridge-test}"
+          EXPECTED_PREFIX="$HOME/.wine-vkd3d-ivybridge-test"
+          if [ "$PREFIX" != "$EXPECTED_PREFIX" ]; then
+              echo "This build's --with-system-dllpath is fixed to: $EXPECTED_PREFIX/drive_c/windows/system32" >&2
+              echo "Use that test prefix, or rebuild Wine with a different system DLL path." >&2
+              exit 1
           fi
+          test -f "$PREFIX/system.reg" || { echo "Not a Wine prefix: $PREFIX" >&2; exit 1; }
+          grep -q '^#arch=win64' "$PREFIX/system.reg" || { echo "This package requires a win64 prefix." >&2; exit 1; }
+
+          DEST="$PREFIX/drive_c/windows/system32"
           mkdir -p "$DEST"
-          BACKUP="$HOME/vkd3d-prefix-backup-$(date +%Y%m%d-%H%M%S)-$ARCH"
+          BACKUP="$HOME/vkd3d-wine-prefix-backup-$(date +%Y%m%d-%H%M%S)"
           mkdir -p "$BACKUP"
-          for dll in wined3d.dll libvkd3d-1.dll libvkd3d-shader-1.dll libvkd3d-utils-1.dll; do
+
+          for dll in wined3d.dll libvkd3d-1.dll libvkd3d-shader-1.dll libvkd3d-utils-1.dll libgcc_s_seh-1.dll; do
               if [ -f "$DEST/$dll" ]; then cp -a "$DEST/$dll" "$BACKUP/"; fi
               install -m 0644 "$(dirname "$0")/$dll" "$DEST/$dll"
           done
-          echo "Installed $ARCH VKD3D-linked wined3d into: $DEST"
-          echo "Backups (if any): $BACKUP"
+
+          echo "Installed custom Wine/VKD3D modules into: $DEST"
+          echo "Backups of replaced files (if any): $BACKUP"
           echo 'Test with: WINEDLLOVERRIDES="wined3d=n,b;d3d12=b" wine cengine.exe'
           EOF
           chmod +x "$PACKAGE/install-to-prefix.sh"
 
           echo "Wine source: 11.15" > "$PACKAGE/build-info.txt"
-          echo "PE architecture: $ARCH" >> "$PACKAGE/build-info.txt"
+          echo "PE architecture: x86_64" >> "$PACKAGE/build-info.txt"
           echo "SDK artifact run: ${{ inputs.sdk_run_id }}" >> "$PACKAGE/build-info.txt"
-          echo "VKD3D_PE_CFLAGS=-I<SDK>/include -I<SDK>/include/vkd3d" >> "$PACKAGE/build-info.txt"
-          echo "VKD3D_PE_LIBS=-L<SDK>/lib -lvkd3d -lvkd3d-shader -lvkd3d-utils" >> "$PACKAGE/build-info.txt"
+          echo "System DLL path: $SYSTEM_DLLPATH" >> "$PACKAGE/build-info.txt"
 
           mkdir -p "$GITHUB_WORKSPACE/out"
-          cp -a "$PACKAGE" "$GITHUB_WORKSPACE/out/wine-11.15-vkd3d-$ARCH"
+          cp -a "$PACKAGE" "$GITHUB_WORKSPACE/out/wine-11.15-vkd3d-x86_64"
 
       - name: Upload Wine/VKD3D integration artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wine-11.15-vkd3d-${{ matrix.arch }}
-          path: out/wine-11.15-vkd3d-${{ matrix.arch }}
+          name: wine-11.15-vkd3d-x86_64
+          path: out/wine-11.15-vkd3d-x86_64
           if-no-files-found: error
           retention-days: 30
 
@@ -234,10 +257,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wine-11.15-vkd3d-logs-${{ matrix.arch }}
+          name: wine-11.15-vkd3d-logs-x86_64
           path: |
-            ${{ runner.temp }}/configure-${{ matrix.arch }}.log
-            ${{ runner.temp }}/wined3d-config-${{ matrix.arch }}.txt
-            ${{ runner.temp }}/build-wine-${{ matrix.arch }}.log
+            ${{ runner.temp }}/configure-x86_64.log
+            ${{ runner.temp }}/wined3d-config-x86_64.txt
+            ${{ runner.temp }}/build-wine-x86_64.log
           if-no-files-found: ignore
           retention-days: 14
