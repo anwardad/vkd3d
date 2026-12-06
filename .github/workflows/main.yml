@@ -326,6 +326,9 @@ jobs:
           # link directly against libvulkan.a. SONAME_LIBVULKAN sets the
           # DLL name embedded in the runtime loader path.
           export SONAME_LIBVULKAN="vulkan-1.dll"
+          # Match Proton's Windows VKD3D build: keep GCC's runtime static so
+          # the generated VKD3D DLLs do not require a separate libgcc DLL.
+          export LDFLAGS="-static-libgcc ${LDFLAGS:-}"
 
           # Generate configure from this fork's Autotools files, then cross-
           # configure for the selected PE architecture. Demos are disabled:
@@ -340,6 +343,33 @@ jobs:
 
           make -j"$(nproc)"
           make install DESTDIR="$INSTALL_ROOT"
+
+          # Preserve the complete MinGW development package as well as the
+          # runtime DLLs. Wine's configure checks VKD3D_PE_CFLAGS / LIBS and
+          # links its wined3d PE module against these headers/import libraries.
+          SDK_DIR="$GITHUB_WORKSPACE/vkd3d-sdk/$ARCH"
+          mkdir -p "$SDK_DIR/include" "$SDK_DIR/lib" "$SDK_DIR/bin"
+
+          test -d "$INSTALL_ROOT/usr/local/include/vkd3d"
+          cp -a "$INSTALL_ROOT/usr/local/include/vkd3d" "$SDK_DIR/include/"
+          # Also ship the Vulkan-Headers used by these VKD3D headers and by
+          # Wine's external VKD3D build configuration.
+          cp -a "$VULKAN_INCLUDE_DIR/vulkan" "$SDK_DIR/include/"
+          cp -a "$VULKAN_INCLUDE_DIR/vk_video" "$SDK_DIR/include/"
+
+          for import_lib in \
+            libvkd3d.dll.a \
+            libvkd3d-shader.dll.a \
+            libvkd3d-utils.dll.a; do
+            source_path="$INSTALL_ROOT/usr/local/lib/$import_lib"
+            if [ ! -s "$source_path" ]; then
+              echo "Missing VKD3D MinGW import library: $source_path" >&2
+              echo "Installed library files:" >&2
+              find "$INSTALL_ROOT/usr/local/lib" -maxdepth 1 -type f -printf '%f\n' | sort >&2
+              exit 1
+            fi
+            cp -v "$source_path" "$SDK_DIR/lib/$import_lib"
+          done
 
           mkdir -p "$DLL_DIR"
           # vkd3d and vkd3d-utils are public runtime DLLs. Depending on this
@@ -393,22 +423,35 @@ jobs:
           fi
           echo "Verified runtime Vulkan loading through $VULKAN_DLL_NAME (no direct PE import expected)."
 
+          # Copy the runtime DLLs into the SDK package too, so Wine can link
+          # wined3d.dll against the import libraries and ship these dependencies.
+          cp -v "$DLL_DIR"/*.dll "$SDK_DIR/bin/"
+
           cat > "$DLL_DIR/build-info.txt" <<EOF
           Repository: $GITHUB_REPOSITORY
           Commit: $GITHUB_SHA
           Architecture: $ARCH
           Target: $TRIPLE
           Vulkan runtime loading: dynamic via $SONAME_LIBVULKAN
-          Vulkan import library artifact: generated separately; not linked into vkd3d DLLs
+          MinGW import libraries and headers: published in vkd3d-windows-sdk-$ARCH
+          MinGW GCC runtime: linked statically where supported
           EOF
+          cp "$DLL_DIR/build-info.txt" "$SDK_DIR/build-info.txt"
 
-          echo "Built and verified vkd3d Windows DLLs for $ARCH"
+          echo "Built and verified vkd3d Windows DLLs and SDK for $ARCH"
 
       - name: Upload vkd3d Windows DLLs
         uses: actions/upload-artifact@v4
         with:
           name: vkd3d-windows-dlls-${{ matrix.arch }}
           path: vkd3d-dlls/${{ matrix.arch }}/
+          if-no-files-found: error
+
+      - name: Upload VKD3D Windows development SDK
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-windows-sdk-${{ matrix.arch }}
+          path: vkd3d-sdk/${{ matrix.arch }}/
           if-no-files-found: error
 
       - name: Upload import library
