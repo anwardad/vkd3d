@@ -1,0 +1,190 @@
+name: Build Intel HD 4000 VKD3D Wine DLLs
+
+on:
+  push:
+    branches:
+      - vkd3d_intel_hd4000
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vkd3d-intel-hd4000-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-dlls:
+    name: Build Windows DLLs (x86 + x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out the Intel HD 4000 branch
+        uses: actions/checkout@v4
+        with:
+          ref: vkd3d_intel_hd4000
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            autoconf \
+            automake \
+            autopoint \
+            bison \
+            build-essential \
+            binutils-mingw-w64 \
+            flex \
+            gcc-mingw-w64 \
+            gettext \
+            libjson-perl \
+            libjson-xs-perl \
+            libtool \
+            libtool-bin \
+            libvulkan-dev \
+            perl \
+            pkg-config \
+            spirv-headers \
+            wine64-tools \
+            zip
+
+      - name: Find and verify Wine IDL compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          WIDL="$(command -v widl || command -v widl-stable || true)"
+          if [[ -z "$WIDL" ]]; then
+            echo "WIDL was not installed by wine64-tools." >&2
+            exit 1
+          fi
+          echo "WIDL=$WIDL" >> "$GITHUB_ENV"
+          "$WIDL" --version
+
+      - name: Generate the Autotools build system
+        run: ./autogen.sh
+
+      - name: Build and verify x86-64 and x86 DLLs
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          SOURCE_DIR="$GITHUB_WORKSPACE"
+          PACKAGE_DIR="$GITHUB_WORKSPACE/package"
+          mkdir -p "$PACKAGE_DIR"
+
+          build_one() {
+            local arch="$1"
+            local host="$2"
+            local machine="$3"
+            local march="$4"
+            local build_dir="$GITHUB_WORKSPACE/build-$arch"
+            local install_dir="$build_dir/destdir"
+            local dll_dir="$install_dir/usr/local/bin"
+            local objdump="${host}-objdump"
+
+            echo "===== Building $arch ($host) ====="
+            command -v "${host}-gcc"
+            command -v "$objdump"
+
+            mkdir -p "$build_dir/vulkan-headers"
+            cp -a /usr/include/vulkan "$build_dir/vulkan-headers/"
+            cp -a /usr/include/vk_video "$build_dir/vulkan-headers/"
+            cp -a /usr/include/spirv "$build_dir/vulkan-headers/"
+
+            (
+              cd "$build_dir"
+              "$SOURCE_DIR/configure" \
+                --enable-demos \
+                --disable-doxygen-doc \
+                --without-ncurses \
+                --host="$host" \
+                SONAME_LIBVULKAN="vulkan-1.dll" \
+                CPPFLAGS="-I$build_dir/vulkan-headers -DVKD3D_ABORT_ON_ERR" \
+                CFLAGS="-g -O2 -Wno-array-bounds -march=$march -mtune=generic" \
+                LDFLAGS="-static-libgcc"
+
+              make -j"$(nproc)"
+              # This target compiles the Windows test executables; it does not
+              # attempt to run PE programs on the Linux runner.
+              make -j"$(nproc)" check-programs
+              make -j"$(nproc)" install DESTDIR="$install_dir"
+            )
+
+            # The standalone VKD3D project installs its Windows PE libraries
+            # into bin/ when configured with a MinGW --host target.
+            for dll in \
+              libvkd3d-1.dll \
+              libvkd3d-shader-1.dll \
+              libvkd3d-utils-1.dll; do
+              if [[ ! -s "$dll_dir/$dll" ]]; then
+                echo "Expected DLL was not produced: $dll" >&2
+                echo "Installed files:" >&2
+                find "$install_dir" -maxdepth 6 -type f -print >&2 || true
+                exit 1
+              fi
+            done
+
+            local out_dir="$PACKAGE_DIR/$arch"
+            mkdir -p "$out_dir"
+            find "$dll_dir" -maxdepth 1 -type f -iname '*.dll' -exec cp -v '{}' "$out_dir/" \;
+
+            # Confirm that the artifacts are Windows PE files for the intended
+            # architecture and that the key VKD3D entry points are exported.
+            for dll in "$out_dir"/*.dll; do
+              "$objdump" -f "$dll" | grep -Fq "file format $machine" || {
+                echo "Wrong PE architecture: $dll" >&2
+                "$objdump" -f "$dll" >&2 || true
+                exit 1
+              }
+            done
+
+            "$objdump" -p "$out_dir/libvkd3d-1.dll" | grep -Fq 'vkd3d_create_instance'
+            "$objdump" -p "$out_dir/libvkd3d-shader-1.dll" | grep -Fq 'vkd3d_shader_compile'
+            "$objdump" -p "$out_dir/libvkd3d-utils-1.dll" | grep -Fq 'D3D12CreateDevice'
+
+            echo "Verified $arch DLLs:"
+            file "$out_dir"/*.dll
+          }
+
+          # Ivy Bridge supports the x86-64 baseline (SSE2), but not AVX2.
+          # Explicit generic targets prevent accidental host-specific tuning.
+          build_one x64 x86_64-w64-mingw32 pei-x86-64 x86-64
+          build_one x86 i686-w64-mingw32 pei-i386 i686
+
+      - name: Write build metadata and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "Repository: $GITHUB_REPOSITORY"
+            echo "Branch: vkd3d_intel_hd4000"
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "Commit date: $(git show -s --format=%cI HEAD)"
+            echo "WIDL: $($WIDL --version 2>&1 | head -n 1)"
+            echo "x64 compiler: $(x86_64-w64-mingw32-gcc --version | head -n 1)"
+            echo "x86 compiler: $(i686-w64-mingw32-gcc --version | head -n 1)"
+            echo "Build flags: -O2 -g; x86-64/i686 generic target; static libgcc"
+            echo "Outputs: libvkd3d-1.dll, libvkd3d-shader-1.dll, libvkd3d-utils-1.dll"
+            echo "Note: these are VKD3D library DLLs, not a standalone d3d12.dll replacement."
+          } > package/BUILD-INFO.txt
+
+          (
+            cd package
+            find x64 x86 -maxdepth 1 -type f -name '*.dll' -print0 \
+              | sort -z \
+              | xargs -0 sha256sum > SHA256SUMS
+          )
+
+      - name: Create downloadable ZIP
+        run: |
+          zip -q -r "vkd3d-intel-hd4000-wine-dlls-${GITHUB_SHA}.zip" package
+
+      - name: Upload Windows DLLs
+        uses: actions/upload-artifact@v4
+        with:
+          name: vkd3d-intel-hd4000-wine-dlls-${{ github.sha }}
+          path: vkd3d-intel-hd4000-wine-dlls-${{ github.sha }}.zip
+          if-no-files-found: error
+          retention-days: 30
