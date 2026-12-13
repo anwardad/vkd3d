@@ -60,7 +60,7 @@ jobs:
             exit 1
           fi
           echo "WIDL=$WIDL" >> "$GITHUB_ENV"
-          "$WIDL" --version
+          "$WIDL" -V
 
       - name: Generate the Autotools build system
         run: ./autogen.sh
@@ -162,7 +162,7 @@ jobs:
             echo "Branch: vkd3d_intel_hd4000"
             echo "Commit: $(git rev-parse HEAD)"
             echo "Commit date: $(git show -s --format=%cI HEAD)"
-            echo "WIDL: $($WIDL --version 2>&1 | head -n 1)"
+            echo "WIDL: $($WIDL -V 2>&1 | head -n 1)"
             echo "x64 compiler: $(x86_64-w64-mingw32-gcc --version | head -n 1)"
             echo "x86 compiler: $(i686-w64-mingw32-gcc --version | head -n 1)"
             echo "Build flags: -O2 -g; x86-64/i686 generic target; static libgcc"
