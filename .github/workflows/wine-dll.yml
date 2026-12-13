@@ -1,0 +1,149 @@
+name: Build wined3d.dll with this fork's vkd3d
+
+on:
+  workflow_dispatch:
+    inputs:
+      wine_version:
+        description: "Your exact Wine version (see wine --version)"
+        default: "11.15"
+      vkd3d_ref:
+        description: "Branch of this repo to build"
+        default: "vkd3d_intel_hd4000"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      WINE_VERSION: ${{ inputs.wine_version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.vkd3d_ref }}
+          path: vkd3d
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 flex bison libjson-perl \
+            libvulkan-dev libfreetype-dev libgl-dev libegl-dev libx11-dev libxext-dev \
+            libxrandr-dev libxrender-dev libxi-dev libxcursor-dev libxfixes-dev \
+            libxinerama-dev libxcomposite-dev
+
+      - name: Fetch and configure Wine
+        run: |
+          git clone --depth 1 --branch "wine-$WINE_VERSION" https://github.com/wine-mirror/wine.git wine
+          mkdir build && cd build
+          ../wine/configure --enable-archs=i386,x86_64 --disable-tests CFLAGS=-O2 CROSSCFLAGS=-O2
+
+      - name: Put the fork's vkd3d inside Wine
+        env:
+          FORK: ${{ github.workspace }}/vkd3d
+          WINE: ${{ github.workspace }}/wine
+        run: |
+          set -euo pipefail
+          DST="$WINE/libs/vkd3d"
+          forkver=$(sed -n 's/^AC_INIT(\[vkd3d\],\[\([0-9.]*\)\].*/\1/p' "$FORK/configure.ac")
+          test -n "$forkver"
+
+          cp "$FORK"/include/{vkd3d,vkd3d_shader,vkd3d_types,vkd3d_utils}.h "$DST/include/"
+          cp "$FORK"/include/private/*.h "$DST/include/private/"
+          for d in vkd3d vkd3d-common vkd3d-shader vkd3d-utils; do
+            rm -f "$DST/libs/$d"/*.[chyl]
+            cp "$FORK/libs/$d"/*.[chyl] "$DST/libs/$d/"
+          done
+          rm -f "$DST/libs/vkd3d-utils/reflection.c"   # Wine does not build this one
+
+          # files autotools would normally generate
+          perl "$FORK/libs/vkd3d-shader/make_spirv" "$FORK/include/private/spirv.core.grammar.json" \
+            > "$DST/include/private/spirv_grammar.h"
+          echo "#define VKD3D_VCS_ID \" (git $(git -C "$FORK" rev-parse --short HEAD))\"" \
+            > "$DST/include/private/vkd3d_version.h"
+          sed -i "s/^#define PACKAGE_VERSION .*/#define PACKAGE_VERSION \"$forkver\"/;
+                  s/^#define PACKAGE_STRING .*/#define PACKAGE_STRING \"vkd3d $forkver\"/" "$DST/config.h"
+
+          # the adjustments Wine makes when it imports upstream vkd3d
+          find "$DST/include" "$DST/libs" -name '*.[chyl]' -print0 | xargs -0 sed -i -E \
+            -e 's@#( *)include [<"]vkd3d_d3dcompiler_types\.h[>"]@#\1include <d3dcompiler.h>@' \
+            -e 's@#( *)include [<"]vkd3d_((windows|d3d|dxgi)[a-z0-9_]*)\.h[>"]@#\1include <\2.h>@' \
+            -e 's@#( *)include <vulkan/vulkan\.h>@#\1include <wine/vulkan.h>@' \
+            -e 's@#( *)include "(list|rbtree)\.h"@#\1include "wine/\2.h"@'
+          sed -i 's@^#include <d3d10shader\.h>@#include <d3d10.h>\n&@' "$DST/libs/vkd3d-common/blob.c"
+          sed -i '/^#define INITGUID$/d' "$DST/libs/vkd3d-common/blob.c"
+          sed -i -E 's/^(# *define VKD3D_(IMPORT|EXPORT)) __declspec\(dll(im|ex)port\)$/\1/' \
+            "$DST/include/vkd3d_types.h"
+
+          # the fork needs newer D3D12 types than Wine declares
+          sed -e 's@^import "vkd3d_windows\.h";@import "oaidl.idl";\nimport "ocidl.idl";@' \
+              -e 's@^import "vkd3d_dxgibase\.idl";@import "dxgi.idl";@' -e 's@vkd3d_@@g' \
+              "$FORK/include/vkd3d_d3d12.idl" > "$WINE/include/d3d12.idl"
+
+          # regenerate the source list
+          python3 - "$DST" <<'PY'
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          mk = root / "Makefile.in"
+          head = mk.read_text().split("SOURCES =")[0]
+          files = sorted(p.relative_to(root).as_posix()
+                         for p in root.glob("libs/*/*") if p.suffix in (".c", ".y", ".l"))
+          mk.write_text(head + "SOURCES = \\\n\tconfig.h \\\n" + " \\\n".join("\t" + f for f in files) + "\n")
+          PY
+
+      - name: Build wined3d.dll
+        run: make -C build -j"$(nproc)" dlls/wined3d/x86_64-windows/wined3d.dll dlls/wined3d/i386-windows/wined3d.dll
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          rev=$(git -C vkd3d rev-parse --short HEAD)
+          for arch in x86_64 i386; do
+            mkdir -p "out/$arch"
+            dll="out/$arch/wined3d.dll"
+            cp "build/dlls/wined3d/$arch-windows/wined3d.dll" "$dll"
+            # clear the builtin marker so Wine really loads this file
+            python3 - "$dll" <<'PY'
+          import sys
+          p = sys.argv[1]
+          d = bytearray(open(p, "rb").read())
+          assert d[64:80] == b"Wine builtin DLL", "marker not found"
+          d[64:96] = bytes(32)
+          open(p, "wb").write(d)
+          PY
+            grep -aqF "(git $rev)" "$dll"
+            if grep -q 'Forcing resource binding tier 2' vkd3d/libs/vkd3d/device.c; then
+              grep -aqF 'Forcing resource binding tier 2' "$dll"
+            fi
+          done
+
+          cat > out/install.sh <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          : "${WINEPREFIX:?set WINEPREFIX to your prefix}"
+          here=$(cd "$(dirname "$0")" && pwd)
+          have=$(wine --version | cut -d' ' -f1)
+          [ "$have" = "wine-@VER@" ] || { echo "Built for wine-@VER@, you have $have" >&2; exit 1; }
+          win="$WINEPREFIX/drive_c/windows"
+          put() {
+            [ -e "$2/wined3d.dll.orig" ] || cp "$2/wined3d.dll" "$2/wined3d.dll.orig"
+            cp "$here/$1/wined3d.dll" "$2/wined3d.dll"
+          }
+          if [ -d "$win/syswow64" ]; then
+            put x86_64 "$win/system32"
+            put i386 "$win/syswow64"
+          else
+            put i386 "$win/system32"
+          fi
+          echo 'Installed.'
+          EOF
+          sed -i "s/@VER@/$WINE_VERSION/g" out/install.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wined3d-vkd3d-wine-${{ inputs.wine_version }}
+          path: out/
+          if-no-files-found: error
